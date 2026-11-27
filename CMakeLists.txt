@@ -215,6 +215,7 @@ set(SHELL_SPAWN_SOURCES
 # Common Source Files
 set(SOURCES
     src/main.cpp
+    src/kitty_keyboard.cpp
     src/font_manager.cpp
     src/terminal_grid.cpp
     src/terminal_images.cpp
@@ -281,6 +282,7 @@ endif()
 enable_testing()
 add_executable(sink_tests
     tests/test_ansi_parser.cpp
+    src/kitty_keyboard.cpp
     src/sync_output.cpp
     src/sinkview.cpp
     src/picture.cpp

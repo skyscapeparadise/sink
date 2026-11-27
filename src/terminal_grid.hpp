@@ -1,5 +1,7 @@
 #pragma once
 
+#include "kitty_keyboard.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <SDL3/SDL.h>
@@ -595,12 +597,9 @@ public:
     // push/pop: a full-screen app pushes what it needs on startup and pops on
     // exit, so one that dies without popping cannot leave the terminal in its
     // mode forever -- the next app pushes and pops over the top of it.
-    static constexpr int kKbdDisambiguate = 1; // Ctrl/Alt/Esc get CSI u forms
-    static constexpr int kKbdReportEvents = 2; // press/repeat/release
-    // What sink actually honours. Incoming flags are masked to this, so the
-    // query reply describes what will really happen rather than what was
-    // asked for -- which is how the protocol expects negotiation to work.
-    static constexpr int kKbdSupported = kKbdDisambiguate | kKbdReportEvents;
+    // What sink actually honours (see kitty_keyboard.hpp). Incoming flags are
+    // masked to this, so the query reply describes what will really happen.
+    static constexpr int kKbdSupported = kitty_keyboard::kSupported;
 
     int kbd_flags() const { return kbd_stack_.back(); }
     void kbd_set_flags(int flags, int mode); // CSI = flags ; mode u

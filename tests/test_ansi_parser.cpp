@@ -12,6 +12,7 @@
 #include "picture.hpp"
 #include "sync_output.hpp"
 #include "key_bindings.hpp"
+#include "kitty_keyboard.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -1465,6 +1466,67 @@ static void test_decrqm() {
 // Kitty keyboard protocol negotiation. The key *encoding* lives in main.cpp
 // against SDL events and is not reachable from here; what is testable -- and
 // what an application actually depends on -- is the flags handshake.
+// Encoding keys for an app that negotiated the kitty keyboard protocol.
+static std::string kitty(SDL_Keycode sym, SDL_Keymod mod, int flags,
+                         SDL_Scancode sc = SDL_SCANCODE_UNKNOWN, SDL_Keycode shifted = 0,
+                         bool is_press = true, bool option_types_text = true) {
+    kitty_keyboard::Key k;
+    k.sym = sym;
+    k.mod = mod;
+    k.scancode = sc;
+    k.shifted = shifted;
+    k.is_press = is_press;
+    k.option_types_text = option_types_text;
+    std::string out;
+    return kitty_keyboard::encode(k, flags, out) ? out : std::string("(text)");
+}
+
+static void test_kitty_keyboard_encoding() {
+    using namespace kitty_keyboard;
+    const int d = kDisambiguate;
+
+    // Keys that type text go as the text: Shift+A was sent as ESC[97;2u and
+    // then again as the "A" macOS typed, so apps saw it twice.
+    CHECK(kitty('a', SDL_KMOD_NONE, d) == "(text)");
+    CHECK(kitty('a', SDL_KMOD_LSHIFT, d) == "(text)");
+    CHECK(kitty('1', SDL_KMOD_LSHIFT, d) == "(text)");
+    CHECK(kitty('a', SDL_KMOD_LSHIFT, d | kReportEvents) == "(text)");
+    CHECK(kitty('a', SDL_KMOD_LSHIFT, d | kReportEvents, SDL_SCANCODE_A, 'A', false) == "(text)");
+    CHECK(kitty('a', SDL_KMOD_NONE, d | kReportEvents) == "(text)");
+    // Option typing a character (é) is text too; Option as Meta isn't.
+    CHECK(kitty('e', SDL_KMOD_LALT, d) == "(text)");
+    CHECK(kitty('a', SDL_KMOD_LALT, d, SDL_SCANCODE_A, 'A', true, false) == "\x1b[97;3u");
+
+    // The keys the protocol is for.
+    CHECK(kitty('a', SDL_KMOD_LCTRL, d) == "\x1b[97;5u");
+    CHECK(kitty(SDLK_ESCAPE, SDL_KMOD_NONE, d) == "\x1b[27u");
+    CHECK(kitty(SDLK_RETURN, SDL_KMOD_LSHIFT, d) == "\x1b[13;2u");
+    CHECK(kitty(SDLK_TAB, SDL_KMOD_LSHIFT, d) == "\x1b[9;2u");
+    CHECK(kitty(SDLK_RETURN, SDL_KMOD_NONE, d) == "(text)");
+    CHECK(kitty(SDLK_UP, SDL_KMOD_LCTRL, d) == "\x1b[1;5A");
+    CHECK(kitty(SDLK_DELETE, SDL_KMOD_LSHIFT, d) == "\x1b[3;2~");
+    CHECK(kitty('a', SDL_KMOD_LCTRL, d | kReportEvents) == "\x1b[97;5:1u");
+    CHECK(kitty('a', SDL_KMOD_LCTRL, d | kReportEvents, SDL_SCANCODE_A, 0, false) == "\x1b[97;5:3u");
+    CHECK(kitty('a', SDL_KMOD_LCTRL, d, SDL_SCANCODE_A, 0, false) == "(text)"); // no release without flag 2
+
+    // Alternate keys (flag 4): the shifted key while Shift is held, and the
+    // US-layout key when the layout puts another on that physical key.
+    const int alt = d | kAlternateKeys;
+    CHECK(kitty('a', SDL_KMOD_LCTRL | SDL_KMOD_LSHIFT, alt, SDL_SCANCODE_A, 'A') == "\x1b[97:65;6u");
+    CHECK(kitty('a', SDL_KMOD_LCTRL, alt, SDL_SCANCODE_A, 'A') == "\x1b[97;5u");
+    CHECK(kitty('2', SDL_KMOD_LCTRL | SDL_KMOD_LSHIFT, alt, SDL_SCANCODE_2, '@') == "\x1b[50:64;6u");
+    // AZERTY: the a key sits where a US board has q.
+    CHECK(kitty('a', SDL_KMOD_LCTRL, alt, SDL_SCANCODE_Q, 'A') == "\x1b[97::113;5u");
+    CHECK(kitty('a', SDL_KMOD_LCTRL | SDL_KMOD_LSHIFT, alt, SDL_SCANCODE_Q, 'A') == "\x1b[97:65:113;6u");
+    // Without the flag, none of that.
+    CHECK(kitty('a', SDL_KMOD_LCTRL | SDL_KMOD_LSHIFT, d, SDL_SCANCODE_Q, 'A') == "\x1b[97;6u");
+    // Keys with no character of their own carry no alternates.
+    CHECK(kitty(SDLK_ESCAPE, SDL_KMOD_LSHIFT, alt, SDL_SCANCODE_ESCAPE) == "\x1b[27;2u");
+    CHECK(kitty(SDLK_TAB, SDL_KMOD_LSHIFT, alt, SDL_SCANCODE_TAB) == "\x1b[9;2u");
+    // Shifted text still goes as text with flag 4 on.
+    CHECK(kitty('a', SDL_KMOD_LSHIFT, alt, SDL_SCANCODE_A, 'A') == "(text)");
+}
+
 static void test_kitty_keyboard_flags() {
     TerminalGrid g; g.resize(40, 10);
     ANSIParser p;
@@ -1486,10 +1548,10 @@ static void test_kitty_keyboard_flags() {
     CHECK(g.take_pending_reply() == "\x1b[?3u");
 
     // Unsupported flags are masked out, so the reply describes what will
-    // really happen rather than what was asked for. 4, 8 and 16 are not
-    // implemented; asking for everything gets back only 1|2.
+    // really happen rather than what was asked for. 8 and 16 are not
+    // implemented; asking for everything gets back only 1|2|4.
     feed(p, g, "\x1b[=31;1u\x1b[?u");
-    CHECK(g.take_pending_reply() == "\x1b[?3u");
+    CHECK(g.take_pending_reply() == "\x1b[?7u");
 
     // Push and pop: an app enters its mode and leaves it without having to
     // know what the shell underneath had set.
@@ -2982,6 +3044,7 @@ int main() {
     test_xtwinops();
     test_decrqm();
     test_kitty_keyboard_flags();
+    test_kitty_keyboard_encoding();
     test_grapheme_clusters();
     test_image_placements();
     test_sixel();
