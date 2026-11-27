@@ -1866,6 +1866,13 @@ void TerminalGrid::render(SDL_Renderer* renderer, const FontManager& font_manage
     font_manager.begin_frame(renderer);
     images_.free_retired_textures();
 
+    // Untextured geometry (cell backgrounds, the selection, search matches,
+    // the cursor) draws with the renderer's draw blend mode, which SDL starts
+    // at none. Left that way, a translucent color like the selection's
+    // replaced the pixel under it, alpha and all, and cut a see-through hole
+    // in the window instead of tinting what's behind it.
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+
     SDL_Texture* dyn_atlas = font_manager.get_dynamic_atlas_texture();
 
     int win_w = 0, win_h = 0;
