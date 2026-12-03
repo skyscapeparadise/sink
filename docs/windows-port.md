@@ -203,6 +203,24 @@ Done:
       as `?` in the console's old code page, so sink's integration now sets
       its output encoding to UTF-8 there (the one thing it changes about the
       shell; PowerShell 7 is left alone).
+- [x] **Updates** (`src/win_update.cpp`): WinSparkle 0.9.4, Sparkle's
+      Windows counterpart, reading the Mac's appcast and checking downloads
+      against the Mac's EdDSA key; the feed URL and key live once, in
+      `CMakeLists.txt`, for both. `releases/publish_update.sh <tag>
+      <installer.exe>` adds a Windows item to the feed (`sparkle:os`
+      "windows-x64"; the Mac item is now marked "macos", since WinSparkle
+      would take an unmarked enclosure as its own), signs the installer with
+      the same key, and turns the release notes into HTML for WinSparkle's
+      window. Checks are daily from the first launch, as on the Mac, and
+      "Check for Updates…" is in sink's menu. Only a packaged sink updates:
+      WinSparkle.dll has to be beside `sink.exe`, and
+      `build_windows_deps.sh` keeps it out of the folders copied next to
+      every build. Tested against a local feed with a throwaway key: the
+      Windows item chosen over a newer Mac one, the download's signature
+      checked, the installer run and sink closed for it; a tampered download
+      refused. `sink.exe` gained an application manifest (Windows 10/11 and
+      the current common controls); without it Windows reports version 6.2
+      and WinSparkle turned down any update needing Windows 10.
 
 Next, roughly in order:
 
@@ -211,9 +229,14 @@ Next, roughly in order:
    vibrancy), where Windows 11 has them. Needs testing on Windows 11.
 2. **Video:** zero-copy D3D11 frames to the GPU (they go through the CPU
    today), and HDR through SDL's scRGB swapchain.
-3. **Packaging and updates:** installer (MSIX or Inno Setup), code signing,
-   an update path in place of Sparkle; the Visual C++ runtime, which
-   `sink.exe` and the `sinkview.exe` copies need.
+3. **Packaging:** installer (MSIX or Inno Setup), code signing, and the
+   Visual C++ runtime, which `sink.exe` and the `sinkview.exe` copies need.
+   The installer carries `vendor/winsparkle/WinSparkle.dll` (and its
+   licence) beside `sink.exe`; its setup program's file version has to be
+   sink's version, which `publish_update.sh` reads for the feed; and if it
+   needs arguments to run without its wizard, they go in that script's
+   `WIN_INSTALLER_ARGS`. An MSIX would update through Windows instead, and
+   WinSparkle would stay out of it.
 4. **macOS on the shared shaders:** time SPIRV-Cross's Metal against the
    hand-written shaders on a Mac, and drop the hand-written ones if it keeps
    up.

@@ -6,6 +6,12 @@
 
 1 ICON "@SINK_ICON_PATH@"
 
+// Updates: the feed WinSparkle reads and the EdDSA key it checks downloads
+// against (CMakeLists.txt; the same ones the Mac uses). WinSparkle looks these
+// up by name. Only a packaged sink, with WinSparkle.dll beside it, uses them.
+FeedURL  APPCAST {"@SINK_UPDATE_FEED_URL@"}
+EdDSAPub EDDSA   {"@SINK_UPDATE_PUBLIC_KEY@"}
+
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION     @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
  PRODUCTVERSION  @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0

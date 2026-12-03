@@ -40,6 +40,7 @@
 #if defined(_WIN32)
 #include <windows.h>  // AttachConsole, for the command-line options
 #include "win_frame.hpp"
+#include "win_update.hpp"
 #include "title_bar.hpp"
 static void render_title_bar(AppState* state, TerminalWindow* tw);
 static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float y);
@@ -2137,6 +2138,8 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     setup_macos_menu();
     state->menus_ready = true;
     apply_menu_shortcuts(state);
+#elif defined(_WIN32)
+    win_update::start();
 #endif
 
     return SDL_APP_CONTINUE;
@@ -3533,7 +3536,7 @@ static std::vector<title_bar::MenuItem> menu_items(AppState* state) {
     tab_with.enabled = !tab_with.submenu.empty();
     window_with.enabled = !window_with.submenu.empty();
 
-    return {
+    std::vector<title_bar::MenuItem> items = {
         menu_item(state, "New Tab", "new_tab"),
         menu_item(state, "New Window", "new_window"),
         tab_with,
@@ -3571,6 +3574,11 @@ static std::vector<title_bar::MenuItem> menu_items(AppState* state) {
         menu_item(state, "Close Tab", "close_tab"),
         menu_item(state, "Exit", "exit"),
     };
+    // Only a packaged sink can update itself (win_update.cpp).
+    if (win_update::available()) {
+        items.insert(items.end() - 1, menu_item(state, "Check for Updates…", "check_for_updates"));
+    }
+    return items;
 }
 
 static void run_menu_action(AppState* state, TerminalWindow* tw, const std::string& action) {
@@ -3588,6 +3596,10 @@ static void run_menu_action(AppState* state, TerminalWindow* tw, const std::stri
             SDL_PushEvent(&ev);
             return;
         }
+    }
+    if (action == "check_for_updates") {
+        win_update::check_now();
+        return;
     }
     if (action == "exit") {
         SDL_Event ev{};
@@ -4513,6 +4525,8 @@ void SDL_AppQuit(void* appstate, SDL_AppResult result) {
     // frame on the state deleted below crashed every quit from SDL 3.4.18 on.
 #if defined(__APPLE__)
     stop_menu_render_timer();
+#elif defined(_WIN32)
+    win_update::stop();
 #endif
     g_app_state = nullptr;
 

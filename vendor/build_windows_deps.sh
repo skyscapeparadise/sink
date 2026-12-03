@@ -279,5 +279,29 @@ LICENSE
     echo "${CONPTY_VERSION}" > "${CONPTY_PREFIX}/.sink-win-stamp"
 fi
 
+# ---- WinSparkle, the updater (MIT) ---------------------------------------------
+# Sparkle's counterpart on Windows. It reads the same appcast as the Mac and
+# checks updates against the same EdDSA key (see src/win_update.cpp). Kept out
+# of bin/ on purpose: everything in vendor/*/bin is copied next to every
+# build, and a development build that found WinSparkle beside it would offer
+# to replace itself with a release. Only a packaged sink carries it.
+WINSPARKLE_VERSION="0.9.4"
+WINSPARKLE_SHA256="6037df37fc263bd1650a1c4949681a9d40ffe991d01f35892a406cb5d103c976"
+WINSPARKLE_PREFIX="${SCRIPT_DIR}/winsparkle"
+if [ -f "${WINSPARKLE_PREFIX}/.sink-win-stamp" ] && [ "$(cat "${WINSPARKLE_PREFIX}/.sink-win-stamp")" = "${WINSPARKLE_VERSION}" ]; then
+    echo "WinSparkle ${WINSPARKLE_VERSION} already in place"
+else
+    fetch "https://github.com/vslavik/winsparkle/releases/download/v${WINSPARKLE_VERSION}/WinSparkle-${WINSPARKLE_VERSION}.zip" \
+          "WinSparkle-${WINSPARKLE_VERSION}.zip" "${WINSPARKLE_SHA256}"
+    rm -rf "${WINSPARKLE_PREFIX}" "${BUILD_DIR}/winsparkle"
+    mkdir -p "${BUILD_DIR}/winsparkle" "${WINSPARKLE_PREFIX}"
+    unzip -q "${CACHE_DIR}/WinSparkle-${WINSPARKLE_VERSION}.zip" -d "${BUILD_DIR}/winsparkle" -x '__MACOSX/*'
+    WS="${BUILD_DIR}/winsparkle/WinSparkle-${WINSPARKLE_VERSION}"
+    cp "${WS}/x64/Release/WinSparkle.dll" "${WINSPARKLE_PREFIX}/"
+    cp "${WS}/bin/winsparkle-tool.exe" "${WINSPARKLE_PREFIX}/"
+    cp "${WS}/COPYING" "${WINSPARKLE_PREFIX}/WinSparkle-LICENSE.txt"
+    echo "${WINSPARKLE_VERSION}" > "${WINSPARKLE_PREFIX}/.sink-win-stamp"
+fi
+
 echo
 echo "Windows dependencies built under ${SCRIPT_DIR}"

@@ -50,6 +50,7 @@ vendor/shaderc/
 vendor/sparkle/
 vendor/zlib/
 vendor/conpty/
+vendor/winsparkle/
 vendor/.build-win/
 
 # Generated benchmark workloads (~32MB, recreate with bench/gen_workloads.py)

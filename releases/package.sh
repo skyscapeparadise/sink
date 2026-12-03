@@ -33,10 +33,15 @@ if [ -z "${SINK_VERSION}" ]; then
 fi
 echo "  version ${SINK_VERSION}"
 
-# Where a packaged sink looks for updates, and the key it trusts them from.
-# See the Sparkle block in the Info.plist below.
-SPARKLE_FEED_URL="https://github.com/skyscapeparadise/sink/releases/latest/download/appcast.xml"
-SPARKLE_PUBLIC_KEY="C8yQWWr+t9Z2xCdOovTL0KPcM0JFrLmR9vLdC4R2XrE="
+# Where a packaged sink looks for updates, and the key it trusts them from --
+# shared with Windows, so read from CMakeLists.txt like the version. See the
+# Sparkle block in the Info.plist below.
+SPARKLE_FEED_URL="$(sed -nE 's/^set\(SINK_UPDATE_FEED_URL "([^"]+)"\)/\1/p' CMakeLists.txt)"
+SPARKLE_PUBLIC_KEY="$(sed -nE 's/^set\(SINK_UPDATE_PUBLIC_KEY "([^"]+)"\)/\1/p' CMakeLists.txt)"
+if [ -z "${SPARKLE_FEED_URL}" ] || [ -z "${SPARKLE_PUBLIC_KEY}" ]; then
+    echo "  could not read the update feed and key out of CMakeLists.txt" >&2
+    exit 1
+fi
 APP_DIR="${APP_NAME}.app"
 CONTENTS_DIR="${APP_DIR}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"

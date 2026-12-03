@@ -1,7 +1,8 @@
 #!/bin/bash
 # publish_update.sh - Offer a GitHub release to existing installs as an update.
 #
-# Usage: releases/publish_update.sh <tag>        e.g. releases/publish_update.sh v0.11-beta
+# Usage: releases/publish_update.sh <tag> [<windows installer>]
+#        e.g. releases/publish_update.sh v0.15 sink-setup.exe
 #
 # Run it last, after package.sh, signapp.sh and makedmg.sh, once the release
 # exists on GitHub with its notes written. It:
@@ -14,6 +15,16 @@
 #      SURequireSignedFeed, so an unsigned feed is ignored);
 #   4. uploads both to the release, replacing any sink.dmg already there, so
 #      the signature always matches the bytes people download.
+#
+# Given a Windows installer too, the same feed gets a second item for it, and
+# the installer is signed with the same key and uploaded beside the DMG. One
+# feed serves both systems: each item's enclosure says which system it's for
+# (sparkle:os), Sparkle takes "macos" and WinSparkle "windows-x64", and each
+# ignores the other's. Both check the same EdDSA key. The installer's version
+# comes from its own version information, so build it with sink's version
+# (the setup program's file version, not only the version it installs).
+# Without one, the feed has only the Mac item, and Windows copies see no
+# update.
 #
 # Installed copies of sink read the feed from releases/latest/download/, which
 # GitHub points at whichever release is marked latest -- so a draft or a
@@ -37,13 +48,26 @@ DMG="sink.dmg"
 APPCAST="appcast.xml"
 
 TAG="${1:-}"
+WIN_INSTALLER="${2:-}"
 if [ -z "${TAG}" ]; then
-    echo "usage: $0 <tag>    (e.g. $0 v0.11-beta)" >&2
+    echo "usage: $0 <tag> [<windows installer>]    (e.g. $0 v0.15 sink-setup.exe)" >&2
     exit 1
 fi
+# The oldest Windows sink runs on: 10 version 1809, the first with ConPTY.
+WIN_MIN_SYSTEM="10.0.17763"
+# Arguments WinSparkle passes to the installer when it runs it, e.g. to install
+# without the wizard. Empty until the installer is chosen.
+WIN_INSTALLER_ARGS=""
 
 command -v gh > /dev/null || { echo "ERROR: gh (GitHub CLI) not found" >&2; exit 1; }
 [ -f "${DMG}" ] || { echo "ERROR: ${DMG} not found; run releases/makedmg.sh first" >&2; exit 1; }
+if [ -n "${WIN_INSTALLER}" ]; then
+    [ -f "${WIN_INSTALLER}" ] || { echo "ERROR: ${WIN_INSTALLER} not found" >&2; exit 1; }
+    case "${WIN_INSTALLER}" in
+        *.exe) ;;
+        *) echo "ERROR: ${WIN_INSTALLER}: WinSparkle runs the download as a program; give it the setup .exe" >&2; exit 1 ;;
+    esac
+fi
 
 ./vendor/fetch_sparkle.sh > /dev/null
 SIGN_UPDATE="vendor/sparkle/bin/sign_update"
@@ -82,10 +106,63 @@ echo "  version ${SHORT_VERSION} (build ${VERSION}), macOS ${MIN_SYSTEM}+"
 echo "signing ${DMG}..."
 ENCLOSURE_SIGNATURE="$("${SIGN_UPDATE}" --account "${KEY_ACCOUNT}" "${DMG}")"
 
-# 4. The feed. Release notes go in as markdown inside CDATA; the only sequence
-# that can break out of CDATA is "]]>", so split any that appear.
-NOTES_CDATA="${NOTES//]]>/]]]]><![CDATA[>}"
+# 3b. The Windows installer, if there is one: its version, out of the
+# VS_FIXEDFILEINFO block in its version resource (found by that block's
+# signature, 0xFEEF04BD), and its signature from the same key.
 PUB_DATE="$(LC_ALL=C date -u "+%a, %d %b %Y %H:%M:%S +0000")"
+WIN_ITEM=""
+if [ -n "${WIN_INSTALLER}" ]; then
+    echo "reading version from ${WIN_INSTALLER}..."
+    WIN_VERSION="$(python3 - "${WIN_INSTALLER}" <<'PY'
+import struct, sys
+data = open(sys.argv[1], "rb").read()
+at = data.find(struct.pack("<I", 0xFEEF04BD))
+if at < 0:
+    sys.exit("no version information")
+ms, ls = struct.unpack_from("<II", data, at + 8)
+parts = [ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF]
+if parts[3] == 0:
+    parts = parts[:3]
+print(".".join(map(str, parts)))
+PY
+)" || { echo "ERROR: could not read a version from ${WIN_INSTALLER}" >&2; exit 1; }
+    echo "  version ${WIN_VERSION}, Windows ${WIN_MIN_SYSTEM}+"
+    if [ "${WIN_VERSION}" != "${VERSION}" ]; then
+        echo "  note: the Mac build is ${VERSION}; each system compares against its own item"
+    fi
+
+    echo "signing ${WIN_INSTALLER}..."
+    WIN_SIGNATURE="$("${SIGN_UPDATE}" --account "${KEY_ACCOUNT}" "${WIN_INSTALLER}")"
+
+    # WinSparkle shows the description as HTML, not markdown, so the notes
+    # go through GitHub's own renderer -- the same HTML the release page shows.
+    WIN_NOTES_HTML="$(gh api markdown -f text="${NOTES}" -f mode=gfm -f context="${REPO}")"
+    WIN_NOTES_CDATA="${WIN_NOTES_HTML//]]>/]]]]><![CDATA[>}"
+    WIN_ARGS_ATTR=""
+    if [ -n "${WIN_INSTALLER_ARGS}" ]; then
+        WIN_ARGS_ATTR="sparkle:installerArguments=\"${WIN_INSTALLER_ARGS}\""
+    fi
+    WIN_ITEM="
+        <item>
+            <title>sink ${WIN_VERSION}</title>
+            <pubDate>${PUB_DATE}</pubDate>
+            <sparkle:version>${WIN_VERSION}</sparkle:version>
+            <sparkle:shortVersionString>${WIN_VERSION}</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>${WIN_MIN_SYSTEM}</sparkle:minimumSystemVersion>
+            <description><![CDATA[${WIN_NOTES_CDATA}]]></description>
+            <enclosure url=\"https://github.com/${REPO}/releases/download/${TAG}/$(basename "${WIN_INSTALLER}")\"
+                       sparkle:os=\"windows-x64\"
+                       type=\"application/octet-stream\"
+                       ${WIN_ARGS_ATTR}
+                       ${WIN_SIGNATURE} />
+        </item>"
+fi
+
+# 4. The feed. Release notes go in as markdown inside CDATA; the only sequence
+# that can break out of CDATA is "]]>", so split any that appear. The Mac
+# item's enclosure says sparkle:os="macos": WinSparkle takes an enclosure that
+# names no system as its own, and would offer Windows the DMG.
+NOTES_CDATA="${NOTES//]]>/]]]]><![CDATA[>}"
 cat > "${APPCAST}" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
@@ -101,9 +178,10 @@ cat > "${APPCAST}" <<EOF
             <sparkle:fullReleaseNotesLink>https://github.com/${REPO}/releases</sparkle:fullReleaseNotesLink>
             <description sparkle:format="markdown"><![CDATA[${NOTES_CDATA}]]></description>
             <enclosure url="https://github.com/${REPO}/releases/download/${TAG}/${DMG}"
+                       sparkle:os="macos"
                        type="application/octet-stream"
                        ${ENCLOSURE_SIGNATURE} />
-        </item>
+        </item>${WIN_ITEM}
     </channel>
 </rss>
 EOF
@@ -114,16 +192,23 @@ echo "signing ${APPCAST}..."
 # so confirm first.
 echo
 echo "ready to publish sink ${SHORT_VERSION} as an update via ${TAG}:"
-echo "  uploads ${DMG} (replacing the one on the release) and ${APPCAST}"
+if [ -n "${WIN_INSTALLER}" ]; then
+    echo "  and to Windows as ${WIN_VERSION}"
+    echo "  uploads ${DMG} and ${WIN_INSTALLER} (replacing any on the release) and ${APPCAST}"
+else
+    echo "  (Mac only: no Windows installer given)"
+    echo "  uploads ${DMG} (replacing the one on the release) and ${APPCAST}"
+fi
 printf "go ahead? [y/N] "
 read -r ANSWER
 case "${ANSWER}" in
     y|Y|yes) ;;
     *) echo "not published. ${APPCAST} is left here to look over."; exit 1 ;;
 esac
-gh release upload "${TAG}" -R "${REPO}" "${DMG}" "${APPCAST}" --clobber
+gh release upload "${TAG}" -R "${REPO}" "${DMG}" ${WIN_INSTALLER:+"${WIN_INSTALLER}"} "${APPCAST}" --clobber
 rm -f "${APPCAST}"
 
 echo
 echo "published. installed copies will see ${SHORT_VERSION} on their next check"
-echo "(daily), or right away from sink > Check for Updates…"
+echo "(daily), or right away from Check for Updates… (the sink menu on a Mac,"
+echo "sink's own menu on Windows)"

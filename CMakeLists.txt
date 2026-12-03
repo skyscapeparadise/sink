@@ -37,6 +37,14 @@ add_compile_definitions(
     SINK_VERSION_NUM=${SINK_VERSION_NUM}
 )
 
+# Where a packaged sink looks for updates, and the EdDSA key it trusts them
+# from -- the same on both systems: one appcast, attached to the latest GitHub
+# release, with an item for each (releases/publish_update.sh). macOS reads
+# these from Info.plist, which releases/package.sh fills in from these two
+# lines; Windows from sink.exe's resources (windows/sink.rc.in).
+set(SINK_UPDATE_FEED_URL "https://github.com/skyscapeparadise/sink/releases/latest/download/appcast.xml")
+set(SINK_UPDATE_PUBLIC_KEY "C8yQWWr+t9Z2xCdOovTL0KPcM0JFrLmR9vLdC4R2XrE=")
+
 # Default to an optimized build. With CMAKE_BUILD_TYPE unset CMake passes no
 # -O flag at all, so every build -- including the one that gets packaged into
 # sink.app -- was compiled at -O0. On the parser benchmark that costs between
@@ -357,12 +365,12 @@ if(APPLE)
     list(APPEND SOURCES src/macos_menu.mm)
 elseif(WIN32)
     # The same interface (macos_menu.h), for Windows.
-    list(APPEND SOURCES src/platform_win.cpp src/print_win.cpp src/win_frame.cpp src/title_bar.cpp)
+    list(APPEND SOURCES src/platform_win.cpp src/print_win.cpp src/win_frame.cpp src/win_update.cpp src/title_bar.cpp)
     # sink.exe's icon (windows/sink.ico, made by tools/make_windows_icon.ps1)
     # and version information.
     set(SINK_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/windows/sink.ico")
     configure_file(windows/sink.rc.in ${CMAKE_BINARY_DIR}/generated/sink.rc @ONLY)
-    list(APPEND SOURCES ${CMAKE_BINARY_DIR}/generated/sink.rc)
+    list(APPEND SOURCES ${CMAKE_BINARY_DIR}/generated/sink.rc windows/sink.manifest)
 endif()
 
 if(SINK_HAVE_FFMPEG)
