@@ -451,11 +451,14 @@ add_test(NAME ansi_parser COMMAND sink_tests)
 # code main.cpp calls -- and asks the shell where its cursor ended up. Never
 # opens a window or touches the mouse, so it runs while the machine is in use.
 # Labelled "integration" since it spawns shells and depends on their timing.
-# forkpty-based, so macOS and Linux only for now; on Windows it needs porting
-# onto PTYBridge with a PowerShell variant (docs/windows-port.md).
-if(NOT WIN32)
+# On Windows the shells run through PTYBridge (ConPTY, as in the app): Git
+# Bash with the bash scenarios, and PowerShell with the single-line ones.
+if(WIN32)
+    set(SINK_E2E_PTY ${SINK_PTY_SOURCE})
+endif()
 add_executable(prompt_editing_e2e
     tests/prompt_editing_e2e.cpp
+    ${SINK_E2E_PTY}
     ${SINK_PRIVATE_FILES_SOURCE}
     src/shell_integration.cpp
     ${SHELL_INTEGRATION_INC}
@@ -472,6 +475,13 @@ target_link_libraries(prompt_editing_e2e PRIVATE
     SDL3_image::SDL3_image
     ZLIB::ZLIB
 )
+if(WIN32)
+    sink_copy_runtime_dlls(prompt_editing_e2e)  # the bundled ConPTY
+    add_test(NAME prompt_editing_gitbash COMMAND prompt_editing_e2e --shell bash)
+    add_test(NAME prompt_editing_powershell COMMAND prompt_editing_e2e --shell powershell)
+    set_tests_properties(prompt_editing_gitbash prompt_editing_powershell
+                         PROPERTIES LABELS integration TIMEOUT 900)
+else()
 add_test(NAME prompt_editing_zsh COMMAND prompt_editing_e2e --shell zsh)
 # bash 5 from Homebrew; the binary reports a skip and passes when it is absent
 # (macOS's own bash 3.2 cannot report its cursor to the test).
@@ -485,7 +495,7 @@ add_test(NAME prompt_editing_bash_integration COMMAND prompt_editing_e2e --shell
 set_tests_properties(prompt_editing_zsh prompt_editing_bash
                      prompt_editing_zsh_integration prompt_editing_bash_integration
                      PROPERTIES LABELS integration TIMEOUT 900)
-endif() # NOT WIN32
+endif()
 
 # Frees panes mid-flood to prove ~Pane stops the pty reader before anything it
 # uses is destroyed (docs/threading-plan.md, phase 2). Meaningful under

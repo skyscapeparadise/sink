@@ -9,7 +9,8 @@
 #   OSC 133;C   the command is running: that line is finished
 #   OSC 7       the current directory: new tabs and splits start there
 #
-# Nothing here changes how the shell behaves. To turn it off, put
+# Apart from the console's encoding on Windows PowerShell 5.1 (below),
+# nothing here changes how the shell behaves. To turn it off, put
 #   shell_integration = false
 # at the top of %APPDATA%\sink\sink.toml.
 #
@@ -20,6 +21,15 @@
 
 if (Get-Variable -Name __sink_integration -Scope Global -ErrorAction Ignore) { return }
 $global:__sink_integration = $true
+
+# The one thing changed: Windows PowerShell 5.1 draws the line you type in the
+# console's old code page (437 for English Windows), so anything outside it --
+# Chinese, Japanese, emoji -- shows as ? while you type. UTF-8 draws it, and
+# reads the output of programs that write UTF-8 (git, node) correctly too.
+# PowerShell 7 is left as it is.
+if ($PSVersionTable.PSVersion.Major -lt 6) {
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+}
 
 # Your prompt, whatever drew it (a theme included), with the marks round it.
 # Your prompt runs first, so it sees $? as the last command left it.

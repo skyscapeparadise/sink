@@ -194,6 +194,15 @@ Done:
       runs them by bare name.
 - [x] **CI:** a `windows-2025` job beside the macOS one: the dependencies
       (cached), the build, and the quick tests.
+- [x] **`prompt_editing_e2e` on Windows:** the shells run through PTYBridge
+      (ConPTY, as in the app). Git Bash runs every bash scenario; PowerShell
+      the single-line ones, set up as sink's integration sets it up (the
+      other scenarios are bash and zsh syntax, PSReadLine's Windows keys
+      don't delete with Ctrl+D, and PSReadLine 2.0 doesn't redraw for a new
+      width). The run turned up that Windows PowerShell 5.1 draws typed CJK
+      as `?` in the console's old code page, so sink's integration now sets
+      its output encoding to UTF-8 there (the one thing it changes about the
+      shell; PowerShell 7 is left alone).
 
 Next, roughly in order:
 
@@ -205,8 +214,7 @@ Next, roughly in order:
 3. **Packaging and updates:** installer (MSIX or Inno Setup), code signing,
    an update path in place of Sparkle; the Visual C++ runtime, which
    `sink.exe` and the `sinkview.exe` copies need.
-4. **Port `prompt_editing_e2e`** onto PTYBridge with a PowerShell variant.
-5. **macOS on the shared shaders:** time SPIRV-Cross's Metal against the
+4. **macOS on the shared shaders:** time SPIRV-Cross's Metal against the
    hand-written shaders on a Mac, and drop the hand-written ones if it keeps
    up.
 
@@ -228,5 +236,16 @@ Next, roughly in order:
   `IWICColorTransform` is wired in.
 - **Stubs in WSL.** WSL runs Windows programs by their full name
   (`sinkview.exe`), so `sinkview` alone isn't found there.
+- **Clicks across an emoji.** With the cursor to the right of an emoji, a
+  click to its left lands one character too far left, in PowerShell and
+  Git Bash alike (6 to 12 of the 80 clicks in `prompt_editing_e2e`'s "wide
+  characters", which skips on Windows for now). The shells' own cursor
+  steps check out; it looks like sink's idea of where the cursor sits after
+  an emoji differs from ConPTY's by a column. ConPTY's width modes made no
+  difference.
+- **PowerShell without shell integration.** PSReadLine redraws a line from
+  the start of the row, which loses sink the start of the command line when
+  nothing marks it (OSC 133;B), so clicks on the prompt move the cursor.
+  With the integration on, as it is by default, they don't.
 - **Performance parity** has to be measured, not assumed: `sink_bench` and
   `pty_bench` against the macOS numbers, and MSVC against clang-cl.
