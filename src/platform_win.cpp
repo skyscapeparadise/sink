@@ -11,6 +11,7 @@
 // the taskbar badge, printing, and Mica/acrylic backdrops.
 
 #include "macos_menu.h"
+#include "win_frame.hpp"
 #include "win_util.hpp"
 
 #include <shellapi.h>
@@ -42,9 +43,17 @@ void stop_menu_render_timer() {}
 void set_menu_shortcut(const char*, const char*, bool, bool, bool, bool) {}
 void set_broadcast_menu_checked(bool) {}
 
-// ---- tabs: each "tab" is its own window until sink draws a tab strip ---------
-void add_window_as_tab(SDL_Window*, SDL_Window*) {}
-void select_native_tab(SDL_Window*, int) {}
+// ---- tabs: sink's own tab groups (win_frame.cpp) -------------------------------
+void add_window_as_tab(SDL_Window* parent, SDL_Window* child) { win_frame::add_tab(parent, child); }
+
+// 1-based; 9 or more is the last tab, as on macOS.
+void select_native_tab(SDL_Window* sdl_win, int index) {
+    const int count = static_cast<int>(win_frame::tabs_of(sdl_win).size());
+    win_frame::select_tab(sdl_win, index >= 9 ? count - 1 : index - 1);
+}
+
+// The tab strip is part of sink's title bar, which main.cpp already makes
+// room for; Windows itself draws nothing above the content.
 float get_native_content_top_inset(SDL_Window*) { return 0.0f; }
 
 // ---- window ------------------------------------------------------------------

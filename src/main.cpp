@@ -37,6 +37,12 @@
 #if defined(__APPLE__) || defined(_WIN32)  // platform_win.cpp on Windows
 #include "macos_menu.h"
 #endif
+#if defined(_WIN32)
+#include "win_frame.hpp"
+#include "title_bar.hpp"
+static void render_title_bar(AppState* state, TerminalWindow* tw);
+static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float y);
+#endif
 
 // Forward declaration of loop iteration handler
 SDL_AppResult SDL_AppIterate(void* appstate);
@@ -778,6 +784,10 @@ static float get_top_offset_pts(TerminalWindow* tw) {
     float native = get_native_content_top_inset(tw->window);
     if (is_native_fullscreen(tw->window)) return std::max(0.0f, native);
     if (native > base) return native;
+#elif defined(_WIN32)
+    // The strip is sink's whole title bar on Windows (title_bar.hpp); full
+    // screen has none.
+    if (is_native_fullscreen(tw->window)) return 0.0f;
 #endif
     return base;
 }
@@ -861,16 +871,28 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
     }
 
     // Create Window
+#if defined(_WIN32)
+    // Hidden until sink's title bar is in place and, for a tab, until it's
+    // been put where its group is (see the end of this function) -- shown
+    // straight away it would flash a white Windows title bar, or a tab at
+    // the default position.
+    const SDL_WindowFlags platform_flags = SDL_WINDOW_HIDDEN;
+#else
+    const SDL_WindowFlags platform_flags = 0;
+#endif
     tw->window = SDL_CreateWindow(
         "sink",
         1000, 480,
-        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY
+        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | platform_flags
     );
     if (!tw->window) {
         std::cerr << "SDL_CreateWindow Error: " << SDL_GetError() << std::endl;
         delete tw;
         return nullptr;
     }
+#if defined(_WIN32)
+    win_frame::install(tw->window);
+#endif
 
     tw->vibrancy_enabled = vibrancy_enabled;
     tw->crt_mode_enabled = crt_mode_enabled;
@@ -1003,6 +1025,11 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
     if (parent_tab_window) {
         add_window_as_tab(parent_tab_window, tw->window);
     }
+#if defined(_WIN32)
+    else {
+        win_frame::show_new_window(tw->window);
+    }
+#endif
 
     // Assign the root pane its content rect (single pane = whole content
     // area); later splits re-run the layout
@@ -1040,6 +1067,9 @@ static void destroy_terminal_window(TerminalWindow* tw) {
     for (Pane* pane : all_panes(tw)) {
         pane->lock()->images().release_textures();
     }
+#if defined(_WIN32)
+    tw->title_font.cleanup();
+#endif
     if (tw->renderer) {
         SDL_DestroyRenderer(tw->renderer);
     }
@@ -1433,6 +1463,10 @@ static bool recreate_renderer_for_hdr_console(AppState* state, TerminalWindow* t
     tw->user_shader.cleanup();
     release_image_background(tw);
     tw->font_manager.cleanup();
+#if defined(_WIN32)
+    tw->title_font.cleanup();  // reloaded against the new renderer by render_title_bar
+    tw->title_font_renderer = nullptr;
+#endif
     // Inline images hold textures too. Only the textures go: the decoded
     // pixels stay, so every image re-uploads against the new renderer the
     // next time it is drawn and nothing on screen is lost to the toggle.
@@ -2389,6 +2423,11 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
                 // falling through into text selection with a garbage
                 // negative row.
                 if (my < top_offset_pts) {
+#if defined(_WIN32)
+                    // Only sink's own controls in the strip reach here; the
+                    // rest is the window's caption (win_frame.cpp).
+                    click_title_bar(state, target_tw, mx, my);
+#endif
                     if (event->button.clicks == 2) {
 #if defined(__APPLE__)
                         zoom_macos_window(target_tw->window);
@@ -3151,6 +3190,112 @@ static void render_broadcast_marker(TerminalWindow* tw, const Pane& pane) {
     }
     SDL_SetTextureColorMod(tw->font_manager.get_atlas_texture(), 255, 255, 255);
 }
+
+#if defined(_WIN32)
+// The TerminalWindow behind an SDL window, or null.
+static TerminalWindow* terminal_window_for(AppState* state, SDL_Window* window) {
+    for (TerminalWindow* tw : state->windows) {
+        if (tw->window == window) return tw;
+    }
+    return nullptr;
+}
+
+// What a tab says for a window title. Console programs on Windows often set
+// their title to their own full path (PowerShell starts as
+// C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe); a tab shows
+// just the program's name for that. Any other title is kept as it is.
+static std::string tab_title(const std::string& title) {
+    const bool absolute = title.size() > 3 && title[1] == ':' && (title[2] == '\\' || title[2] == '/');
+    const bool exe = title.size() > 4 && _stricmp(title.c_str() + title.size() - 4, ".exe") == 0;
+    if (!absolute || !exe) return title;
+    const size_t sep = title.find_last_of("\\/");
+    return title.substr(sep + 1, title.size() - sep - 1 - 4);
+}
+
+// sink's title bar on Windows (title_bar.hpp): lays it out, tells Windows
+// which parts are which (win_frame.hpp), and draws it.
+static void render_title_bar(AppState* state, TerminalWindow* tw) {
+    const float strip = get_top_offset_pts(tw);
+    if (strip <= 0.0f) {  // full screen
+        win_frame::set_layout(tw->window, 0.0f, {}, {}, {}, {});
+        return;
+    }
+    const float s = tw->display_scale;
+
+    // Mona Sans, like Settings, at 12pt; loaded again whenever the renderer
+    // (HDR text rebuilds it) or the display density changes.
+    const float font_px = 12.0f * s;
+    if (tw->title_font_renderer != tw->renderer || tw->title_font_px != font_px) {
+        tw->title_font.cleanup();
+        if (!tw->title_font.load_font(tw->renderer, get_bundle_resource_path("MonaSans-VariableFont.ttf"), font_px)) {
+            tw->title_font.load_font(tw->renderer, resolve_default_font_path(), font_px);
+        }
+        tw->title_font_renderer = tw->renderer;
+        tw->title_font_px = font_px;
+    }
+
+    title_bar::Model m;
+    int w = 0, h = 0;
+    SDL_GetWindowSize(tw->window, &w, &h);
+    m.width = static_cast<float>(w);
+    m.height = strip;
+    const std::vector<SDL_Window*> tabs = win_frame::tabs_of(tw->window, &m.selected);
+    for (SDL_Window* tab : tabs) {
+        const TerminalWindow* t = terminal_window_for(state, tab);
+        m.tab_titles.push_back(t ? tab_title(t->shown_title) : std::string("sink"));
+    }
+    m.focused = (SDL_GetWindowFlags(tw->window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+    m.maximized = win_frame::is_maximized(tw->window);
+    m.caption_hovered = win_frame::hovered(tw->window);
+    m.caption_pressed = win_frame::pressed(tw->window);
+
+    tw->title_layout = title_bar::layout(m);
+    const title_bar::Layout& l = tw->title_layout;
+    std::vector<SDL_FRect> interactive = { l.menu, l.new_tab };
+    interactive.insert(interactive.end(), l.tabs.begin(), l.tabs.end());
+    win_frame::set_layout(tw->window, strip, l.minimize, l.maximize, l.close, interactive);
+
+    float mx = -1.0f, my = -1.0f;
+    if (SDL_GetMouseFocus() == tw->window) SDL_GetMouseState(&mx, &my);
+    SDL_SetRenderViewport(tw->renderer, nullptr);
+    SDL_SetRenderClipRect(tw->renderer, nullptr);
+    title_bar::draw(tw->renderer, tw->title_font, m, l, s, mx, my);
+}
+
+// A click in the title bar's own controls (Windows sends the rest of the
+// strip -- dragging, the caption buttons -- to the window manager instead).
+static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float y) {
+    int tab = -1;
+    switch (title_bar::hit(tw->title_layout, x, y, &tab)) {
+    case title_bar::Hit::NewTab:
+        state->active_window = tw;
+        set_new_tab_requested(true);
+        break;
+    case title_bar::Hit::Tab:
+        win_frame::select_tab(tw->window, tab);
+        break;
+    case title_bar::Hit::TabClose: {
+        // Through the same event as closing the window itself, so it goes
+        // the way every other close does.
+        const std::vector<SDL_Window*> tabs = win_frame::tabs_of(tw->window);
+        if (tab >= 0 && tab < static_cast<int>(tabs.size())) {
+            SDL_Event e{};
+            e.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+            e.window.windowID = SDL_GetWindowID(tabs[tab]);
+            SDL_PushEvent(&e);
+        }
+        break;
+    }
+    case title_bar::Hit::Menu:
+        // The menu comes next; until then it opens Settings, the one thing
+        // the macOS app menu has that no key binding reaches.
+        set_settings_requested(true);
+        break;
+    case title_bar::Hit::None:
+        break;
+    }
+}
+#endif
 
 static void render_search_drawer(TerminalWindow* tw, int width, int height) {
     if (!tw->search_drawer_open) return;
@@ -3992,10 +4137,19 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             SDL_RenderFillRect(tw->renderer, &full_rect);
         }
 
+#if defined(_WIN32)
+        // F. sink's title bar, over everything, the dissolve included: the
+        // window's controls are there from the first frame.
+        render_title_bar(state, tw);
+#endif
+
         // Every frame, even while a program has a synchronized update open:
         // its output is what's held (see kSyncBegin), so the text on screen
         // is always a finished update and the background keeps moving.
         SDL_RenderPresent(tw->renderer);
+#if defined(_WIN32)
+        win_frame::presented(tw->window);  // a new window or tab appears once it has a frame
+#endif
     }
 
     // Draw Settings UI if open

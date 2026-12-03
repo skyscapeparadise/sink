@@ -1,0 +1,62 @@
+#pragma once
+
+// sink's own title bar on Windows (win_frame.cpp): the window's content runs
+// up into the title bar, where sink draws its tabs, menu button and the
+// minimize/maximize/close buttons (title_bar.cpp). Windows still does the
+// window management -- dragging, double-click to maximize, Aero Snap, resize
+// edges, the system menu, and Windows 11's snap layouts over the maximize
+// button -- because hit-testing tells it which part of the strip is which.
+//
+// Also the tab groups: Windows has no tabbed windows, so sink groups its
+// own. As on macOS, each tab is a window of its own; the group shows one at a
+// time, at one position and size, and sink draws the strip of tabs.
+//
+// Everything here runs on the main thread (SDL's window procedure does).
+
+#if defined(_WIN32)
+
+#include <SDL3/SDL.h>
+
+#include <vector>
+
+namespace win_frame {
+
+enum Caption { kNone = 0, kMinimize, kMaximize, kClose };
+
+// Takes over the title bar of `window`. Call once, before it's first shown.
+void install(SDL_Window* window);
+
+// Where things are in the strip, in window points. `strip_height` 0 (full
+// screen) leaves the whole window to the content. `interactive` are the
+// parts sink handles itself (tabs, the menu and new-tab buttons); the rest
+// of the strip drags the window.
+void set_layout(SDL_Window* window, float strip_height,
+                const SDL_FRect& minimize, const SDL_FRect& maximize, const SDL_FRect& close,
+                const std::vector<SDL_FRect>& interactive);
+
+// The caption button under the pointer, and the one being pressed.
+Caption hovered(SDL_Window* window);
+Caption pressed(SDL_Window* window);
+bool is_maximized(SDL_Window* window);
+
+// ---- tab groups ----------------------------------------------------------------
+
+// Puts `child` in `parent`'s group, at the end, and shows it in the parent's
+// place (once it has drawn: see presented()).
+void add_tab(SDL_Window* parent, SDL_Window* child);
+// The tabs in `window`'s group, in order (just `window` if it has none), and
+// which of them is showing.
+std::vector<SDL_Window*> tabs_of(SDL_Window* window, int* selected = nullptr);
+// Shows the index-th tab (0-based) of `window`'s group.
+void select_tab(SDL_Window* window, int index);
+// Shows a window that isn't in a group yet (a new window, not a new tab).
+void show_new_window(SDL_Window* window);
+
+// Call after each SDL_RenderPresent. New windows and tabs are shown only
+// once they have drawn a frame (add_tab and show_new_window wait for it);
+// shown any sooner, a window is white until its first frame arrives.
+void presented(SDL_Window* window);
+
+} // namespace win_frame
+
+#endif // _WIN32

@@ -86,7 +86,8 @@ if(MSVC)
     # POSIX headers MSVC lacks but that have a direct equivalent (strings.h).
     include_directories(BEFORE SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/src/compat/win")
     # WIC for pictures (picture.cpp) and the COM it runs on.
-    link_libraries(windowscodecs shlwapi ole32)
+    # comctl32 for window subclassing and dwmapi for the frame (win_frame.cpp).
+    link_libraries(windowscodecs shlwapi ole32 comctl32 dwmapi)
 else()
     add_compile_definitions(_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST)
     add_compile_options(
@@ -342,7 +343,7 @@ if(APPLE)
     list(APPEND SOURCES src/macos_menu.mm)
 elseif(WIN32)
     # The same interface (macos_menu.h), for Windows.
-    list(APPEND SOURCES src/platform_win.cpp)
+    list(APPEND SOURCES src/platform_win.cpp src/win_frame.cpp src/title_bar.cpp)
 endif()
 
 if(SINK_HAVE_FFMPEG)

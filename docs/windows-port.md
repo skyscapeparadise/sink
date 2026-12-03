@@ -74,16 +74,29 @@ Done:
       `pty_windows` pass. `prompt_editing_e2e` and `concurrent_parse` are
       POSIX by design (forkpty; exact byte replay through `/bin/sh`) and
       aren't built on Windows yet.
+- [x] **sink's own title bar** (`win_frame.cpp`, `title_bar.cpp`), as Kady
+      chose: where the Windows-native option is dated (a menu bar, no tabbed
+      windows), sink's look wins. Tabs, a menu button, a new-tab button and
+      minimize/maximize/close, drawn in Settings' style, in the title bar
+      itself. Windows still manages the window through hit-testing: drag,
+      double-click, Aero Snap, top-edge resize, the system menu, and snap
+      layouts over maximize on Windows 11. Dark window chrome.
+- [x] **Tabs:** each tab is a window, as on macOS, grouped by sink: one
+      shown at a time, in one place. A tab's x closes the tab; the window's
+      close (button, Alt+F4) closes all of its tabs, as in every tabbed
+      Windows app. New windows and tabs appear once they've drawn, so
+      there's no white flash.
 
 Next, roughly in order:
 
-1. **Platform shell layer, the parts that need design:** sink-drawn tabs
-   (Windows has no native tabbed windows), what takes the menu bar's place
-   (a modern Windows app has none; a title-bar menu button, as in Windows
-   Terminal, is the likely answer), the taskbar badge (ITaskbarList3),
-   printing, and Ctrl shortcuts in place of Cmd.
-2. **Title bar:** dark when the theme is, then Mica (Windows 11) and
-   snap layouts. The window currently has Windows 10's default white one.
+1. **HiDPI.** SDL works in pixels on Windows (density 1 even at 150%), so
+   sink currently draws at 100% on scaled displays: text and the title bar
+   are two-thirds the size they should be on a 150% screen. Points need to
+   follow the display's scale, as they do on macOS.
+2. **The menu** behind the title bar's menu button (it opens Settings for
+   now), in sink's style; Ctrl shortcuts in place of Cmd; switching tabs
+   from the keyboard, reordering by dragging, middle-click to close; the
+   taskbar badge (ITaskbarList3); printing.
 3. **Shaders:** a single source for the background, CRT, hue shift and shader
    backgrounds, built for D3D12/Vulkan as well as Metal; user shaders through
    SPIRV-Cross's HLSL backend, which is already built.
@@ -95,7 +108,8 @@ Next, roughly in order:
    cmd (PROMPT with escapes), Git Bash (the existing bash script, paths as
    `C:/...`), WSL (WSLENV to carry the variables in, `/mnt/c` paths, OSC 7
    paths that are Linux paths).
-7. **Backdrops:** frosted/clear desktop backgrounds through DWM.
+7. **Backdrops:** frosted/clear desktop backgrounds through DWM, and Mica
+   behind the title bar on Windows 11.
 8. **sinkview:** a small console-subsystem `sinkview.exe` beside a GUI
    `sink.exe` (a GUI program can't write to the console it's started from).
 9. **Packaging and updates:** installer (MSIX or Inno Setup), code signing,
