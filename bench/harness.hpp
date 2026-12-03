@@ -23,7 +23,14 @@
 #include <cstring>
 #include <fstream>
 #include <string>
+#if defined(_WIN32)
+#include <io.h>
+#define dup _dup
+#define dup2 _dup2
+#define fdopen _fdopen
+#else
 #include <unistd.h>
+#endif
 #include <vector>
 
 namespace bench {

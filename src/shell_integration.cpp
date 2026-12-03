@@ -1,7 +1,9 @@
 #include "shell_integration.hpp"
 #include "private_files.hpp"
 
+#include <cctype>
 #include <cstdlib>
+#include <cstring>
 
 namespace shell_integration {
 namespace {
@@ -17,8 +19,17 @@ struct ShellScript {
 constexpr const char* kBashLoader = "builtin source \"$SINK_BASH_INTEGRATION\"";
 
 std::string basename_of(const std::string& path) {
+#if defined(_WIN32)
+    // C:\Program Files\Git\bin\bash.exe -> bash
+    size_t slash = path.find_last_of("/\\");
+    std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+    if (name.size() > 4 && _stricmp(name.c_str() + name.size() - 4, ".exe") == 0) name.resize(name.size() - 4);
+    for (char& c : name) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+    return name;
+#else
     size_t slash = path.find_last_of('/');
     return slash == std::string::npos ? path : path.substr(slash + 1);
+#endif
 }
 
 } // namespace

@@ -1,5 +1,10 @@
 #include "ansi_parser.hpp"
+#if defined(_WIN32)
+#include <windows.h>  // GetComputerNameExA, for OSC 7's host check
+#include <cctype>
+#else
 #include <unistd.h>
+#endif
 #include <cstdio>
 #include <cmath>
 #include <cstdlib>
@@ -1052,7 +1057,12 @@ void ANSIParser::dispatch_osc(TerminalGrid& grid) {
             std::string host = pt.substr(prefix.size(), path_start - prefix.size());
             if (!host.empty() && host != "localhost") {
                 char self[256] = {0};
+#if defined(_WIN32)
+                DWORD self_len = sizeof(self) - 1;
+                if (!GetComputerNameExA(ComputerNameDnsHostname, self, &self_len)) break;
+#else
                 if (gethostname(self, sizeof(self) - 1) != 0) break;
+#endif
                 std::string local(self);
                 // Compare up to the first dot either side, so "mac.local"
                 // and "mac" are the same machine.
@@ -1086,6 +1096,15 @@ void ANSIParser::dispatch_osc(TerminalGrid& grid) {
             // ends up as an argument to chdir() in a forked child.
             if (path.empty() || path[0] != '/') break;
             if (path.find('\0') != std::string::npos) break;
+#if defined(_WIN32)
+            // file:///C:/Users/... names C:/Users/...; the leading slash is
+            // the URL's, not the path's. Anything else (a WSL or MSYS path
+            // like /home/me or /c/Users) is kept as the shell gave it, and
+            // PTYBridge::spawn falls back if it can't use it.
+            if (path.size() >= 3 && std::isalpha(static_cast<unsigned char>(path[1])) && path[2] == ':') {
+                path.erase(0, 1);
+            }
+#endif
             grid.set_working_directory(path);
             break;
         }

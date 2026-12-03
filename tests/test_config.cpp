@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include "test_compat.hpp"
 
 static int checks_failed = 0;
 static int checks_run = 0;
@@ -403,6 +404,7 @@ static void test_liquid_glass_becomes_frosted() {
 
 int main() {
     setenv("HOME", "/Users/test", 1);
+    setenv("USERPROFILE", "/Users/test", 1);  // ~ on Windows
     test_liquid_glass_becomes_frosted();
     {
         // background = "video" plays [video] file.

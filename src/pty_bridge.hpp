@@ -85,8 +85,20 @@ private:
     static void (*output_notify_)();
     static bool shell_integration_enabled_;
     static ShellSettings shell_settings_;
+#if defined(_WIN32)
+    // ConPTY (pty_bridge_win.cpp). HANDLEs, kept as void* so this header
+    // doesn't drag <windows.h> into everything that includes it.
+    void* pseudo_console_ = nullptr;  // HPCON
+    void* input_write_ = nullptr;     // what we write the shell's input to
+    void* output_read_ = nullptr;     // what we read its output from (overlapped)
+    void* read_event_ = nullptr;      // signalled when an overlapped read completes
+    void* stop_event_ = nullptr;      // wakes the reader for shutdown()
+    void* job_ = nullptr;             // the shell and everything it starts
+    void* process_ = nullptr;
+#else
     int master_fd_ = -1;
     pid_t child_pid_ = -1;
+#endif
     std::atomic<bool> running_{false};
     std::thread read_thread_;
 

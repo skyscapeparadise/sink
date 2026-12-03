@@ -16,7 +16,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
-#include <unistd.h>
+#include "test_compat.hpp"
 #include <sys/stat.h>
 #include <cstdlib>
 #include <vector>
@@ -2421,6 +2421,32 @@ static void test_demo_commands() {
 // Shell integration: where the scripts go, and how each shell is started.
 // Anything a shell runs must be somewhere only the user can write.
 static void test_shell_integration_install() {
+#if defined(_WIN32)
+    // The same properties, the Windows way: a directory with an access-
+    // control entry letting everyone write is refused, as is a junction (a
+    // directory link any user can make) standing in for a real directory.
+    char tmpl[] = "/tmp/sink_si_XXXXXX";
+    std::string root = mkdtemp(tmpl);
+    std::string dir = shell_integration::install(root);
+    CHECK(dir == root + "/shell-integration");
+    struct stat st;
+    CHECK(stat((dir + "/zsh/.zshenv").c_str(), &st) == 0);
+    CHECK(stat((dir + "/zsh/sink-integration.zsh").c_str(), &st) == 0);
+    CHECK(stat((dir + "/bash/sink.bash").c_str(), &st) == 0);
+    CHECK(shell_integration::install(root) == dir);
+
+    CHECK(run_cmd("icacls " + cmd_path(dir + "/zsh") + " /grant *S-1-1-0:(OI)(CI)W > nul") == 0);
+    CHECK(shell_integration::install(root).empty());
+    CHECK(run_cmd("icacls " + cmd_path(dir + "/zsh") + " /remove:g *S-1-1-0 > nul") == 0);
+    CHECK(shell_integration::install(root) == dir);
+
+    char other[] = "/tmp/sink_si_other_XXXXXX";
+    std::string elsewhere = mkdtemp(other);
+    CHECK(run_cmd("rmdir /s /q " + cmd_path(dir) + " && mklink /J " + cmd_path(dir) + " " + cmd_path(elsewhere) +
+                  " > nul") == 0);
+    CHECK(shell_integration::install(root).empty());
+    run_cmd("rmdir " + cmd_path(dir) + " & rmdir /s /q " + cmd_path(root) + " & rmdir /s /q " + cmd_path(elsewhere));
+#else
     char tmpl[] = "/tmp/sink_si_XXXXXX";
     std::string root = mkdtemp(tmpl);
     std::string dir = shell_integration::install(root);
@@ -2443,6 +2469,7 @@ static void test_shell_integration_install() {
     CHECK(std::system(cmd.c_str()) == 0);
     CHECK(shell_integration::install(root).empty());
     std::system(("rm -rf '" + root + "' '" + elsewhere + "'").c_str());
+#endif
 }
 
 static void test_shell_integration_plan() {
@@ -2493,6 +2520,21 @@ static void test_shell_integration_plan() {
     CHECK(has(benv, "PROMPT_COMMAND", "theirs\nbuiltin source \"$SINK_BASH_INTEGRATION\""));
 
     // Finding a program the way [shell] command does.
+#if defined(_WIN32)
+    // Bare names go through PATH and PATHEXT; a full path is taken as given,
+    // with or without its extension.
+    CHECK(PTYBridge::find_program("cmd").size() > 8);
+    CHECK(PTYBridge::find_program("C:\\Windows\\System32\\cmd.exe") == "C:\\Windows\\System32\\cmd.exe");
+    CHECK(PTYBridge::find_program("C:\\Windows\\System32\\cmd") == "C:\\Windows\\System32\\cmd.exe");
+    CHECK(PTYBridge::find_program("C:\\no\\such\\shell.exe").empty());
+    CHECK(PTYBridge::find_program("no-such-program-sink").empty());
+    // Windows shell names, as plan() sees them.
+    auto gb = shell_integration::plan("C:\\Program Files\\Git\\bin\\bash.exe", "C:/d");
+    CHECK(has(gb, "SINK_BASH_INTEGRATION", "C:/d/bash/sink.bash"));
+    auto ps = shell_integration::plan("C:\\Program Files\\PowerShell\\7\\pwsh.exe", "C:/d", false);
+    CHECK((ps.argv == std::vector<std::string>{ "C:\\Program Files\\PowerShell\\7\\pwsh.exe" }) && ps.set.empty());
+    return;
+#endif
     CHECK(PTYBridge::find_program("/bin/zsh") == "/bin/zsh");
     CHECK(PTYBridge::find_program("/no/such/shell").empty());
     CHECK(PTYBridge::find_program("zsh").size() > 4);   // via PATH or /etc/shells

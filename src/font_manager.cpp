@@ -5,6 +5,9 @@
 #include <vector>
 #include <climits>
 #include <cstdlib>
+#if defined(_WIN32)
+#include <filesystem>
+#endif
 
 std::string FontManager::bundled_fallback_path_;
 FontManager::FontLookup FontManager::font_lookup_;
@@ -56,9 +59,16 @@ namespace {
 // Whether two paths name the same file, so the configured font is not also
 // opened as its own fallback.
 bool same_file(const std::string& a, const std::string& b) {
+#if defined(_WIN32)
+    std::error_code ec;
+    const bool same = std::filesystem::equivalent(std::filesystem::path(std::u8string(a.begin(), a.end())),
+                                                  std::filesystem::path(std::u8string(b.begin(), b.end())), ec);
+    return ec ? a == b : same;
+#else
     char ra[PATH_MAX], rb[PATH_MAX];
     if (!realpath(a.c_str(), ra) || !realpath(b.c_str(), rb)) return a == b;
     return std::string(ra) == rb;
+#endif
 }
 }
 

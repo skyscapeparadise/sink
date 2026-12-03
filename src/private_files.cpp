@@ -42,7 +42,8 @@ bool ensure_dir(const std::string& path) {
     return ::lstat(path.c_str(), &st) == 0 && !S_ISLNK(st.st_mode) && private_to_user(st);
 }
 
-bool write_file(const std::string& path, const std::string& content, mode_t mode) {
+bool write_file(const std::string& path, const std::string& content, unsigned mode_bits) {
+    const mode_t mode = static_cast<mode_t>(mode_bits);
     ::unlink(path.c_str());
     int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode);
     if (fd < 0) return false;

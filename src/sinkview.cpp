@@ -2,8 +2,13 @@
 
 #include "picture.hpp"
 
+#if defined(_WIN32)
+#include "win_util.hpp"
+#include <io.h>
+#else
 #include <sys/ioctl.h>
 #include <unistd.h>
+#endif
 #include <zlib.h>
 
 #include <algorithm>
@@ -59,6 +64,19 @@ struct Window {
 
 Window window_size() {
     Window w;
+#if defined(_WIN32)
+    // The console's size in cells. Windows has no pixel size to give (ConPTY
+    // doesn't carry one), so the cell size stays a guess until sinkview asks
+    // the terminal itself (docs/windows-port.md).
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    for (DWORD which : { STD_OUTPUT_HANDLE, STD_ERROR_HANDLE }) {
+        if (GetConsoleScreenBufferInfo(GetStdHandle(which), &info)) {
+            w.cols = info.srWindow.Right - info.srWindow.Left + 1;
+            w.rows = info.srWindow.Bottom - info.srWindow.Top + 1;
+            break;
+        }
+    }
+#else
     struct winsize ws {};
     for (int fd : { STDOUT_FILENO, STDERR_FILENO, STDIN_FILENO }) {
         if (ioctl(fd, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0 && ws.ws_row > 0) {
@@ -71,6 +89,7 @@ Window window_size() {
             break;
         }
     }
+#endif
     return w;
 }
 
@@ -181,7 +200,11 @@ int run(const std::vector<std::string>& args) {
         files.push_back(a);
     }
     if (files.empty()) {
+#if defined(_WIN32)
+        if (_isatty(_fileno(stdin))) {
+#else
         if (isatty(STDIN_FILENO)) {
+#endif
             usage(std::cerr);
             return 2;
         }
@@ -190,7 +213,11 @@ int run(const std::vector<std::string>& args) {
     }
     int status = 0;
     for (const std::string& file : files) {
+#if defined(_WIN32)
+        if (_waccess(win::widen(file).c_str(), 04) != 0) {
+#else
         if (access(file.c_str(), R_OK) != 0) {
+#endif
             std::cerr << "sinkview: can't open " << file << std::endl;
             status = 1;
             continue;

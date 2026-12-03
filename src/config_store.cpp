@@ -6,14 +6,19 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <dirent.h>
 #include <fcntl.h>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
 #include <sstream>
 #include <sys/stat.h>
+#if defined(_WIN32)
+#include "win_util.hpp"
+#else
+#include <dirent.h>
 #include <unistd.h>
+#endif
 
 namespace {
 
@@ -27,16 +32,36 @@ std::string dirname_of(const std::string& path) {
     return slash == std::string::npos ? std::string(".") : (slash == 0 ? std::string("/") : path.substr(0, slash));
 }
 
+#if defined(_WIN32)
+// Paths are UTF-8 strings throughout sink; std::filesystem::path takes a
+// std::string as the ANSI code page on Windows, so widen it explicitly.
+std::filesystem::path fs_path(const std::string& p) {
+    return std::filesystem::path(win::widen(p));
+}
+#else
+std::filesystem::path fs_path(const std::string& p) { return std::filesystem::path(p); }
+#endif
+
 void make_dirs(const std::string& dir) {
+#if defined(_WIN32)
+    std::error_code ec;
+    std::filesystem::create_directories(fs_path(dir), ec);
+#else
     if (dir.empty() || dir == "/" || dir == ".") return;
     struct stat st;
     if (stat(dir.c_str(), &st) == 0) return;
     make_dirs(dirname_of(dir));
     mkdir(dir.c_str(), 0755);
+#endif
+}
+
+bool path_exists(const std::string& path) {
+    std::error_code ec;
+    return std::filesystem::exists(fs_path(path), ec);
 }
 
 std::optional<std::string> read_file(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(fs_path(path), std::ios::binary);
     if (!f.is_open()) return std::nullopt;
     std::stringstream ss;
     ss << f.rdbuf();
@@ -46,9 +71,8 @@ std::optional<std::string> read_file(const std::string& path) {
 // A backup beside `path`, never replacing an earlier one: name, name.1, ...
 void write_backup(const std::string& path, const std::string& text) {
     std::string name = path;
-    struct stat st;
-    for (int i = 1; stat(name.c_str(), &st) == 0; ++i) name = path + "." + std::to_string(i);
-    std::ofstream f(name, std::ios::binary);
+    for (int i = 1; path_exists(name); ++i) name = path + "." + std::to_string(i);
+    std::ofstream f(fs_path(name), std::ios::binary);
     f << text;
 }
 
@@ -78,20 +102,47 @@ std::string ConfigStore::default_path() {
     if (const char* override_path = std::getenv("SINK_CONFIG"); override_path && *override_path) {
         return config::expand_home(override_path);
     }
+#if defined(_WIN32)
+    // %APPDATA%\sink, where Windows apps keep their settings (and where
+    // private_files puts the rest of sink's files).
+    std::string appdata;
+    if (win::get_env(L"APPDATA", appdata) && !appdata.empty()) {
+        for (char& c : appdata) if (c == '\\') c = '/';
+        return appdata + "/sink/sink.toml";
+    }
+    return "./sink.toml";
+#else
     const char* home = std::getenv("HOME");
     return std::string(home ? home : ".") + "/.config/sink/sink.toml";
+#endif
 }
 
 ConfigStore::ConfigStore(std::string path) : path_(std::move(path)) {}
 
 ConfigStore::FileStamp ConfigStore::stamp_of(const std::string& path) {
     FileStamp s;
+#if defined(_WIN32)
+    // The file index is NTFS's inode number: it changes when a save renames
+    // a new file over the old one, which is what `inode` is here to catch.
+    win::Handle f(CreateFileW(win::widen(path).c_str(), FILE_READ_ATTRIBUTES,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                              OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!f || !GetFileInformationByHandle(f.h, &info)) return s;
+    s.exists = true;
+    // FILETIME counts 100ns ticks.
+    s.mtime_ns = ((static_cast<int64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) |
+                  info.ftLastWriteTime.dwLowDateTime) * 100;
+    s.size = (static_cast<int64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+    s.inode = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+#else
     struct stat st;
     if (stat(path.c_str(), &st) != 0) return s;
     s.exists = true;
     s.mtime_ns = static_cast<int64_t>(st.st_mtimespec.tv_sec) * 1000000000 + st.st_mtimespec.tv_nsec;
     s.size = static_cast<int64_t>(st.st_size);
     s.inode = static_cast<uint64_t>(st.st_ino);
+#endif
     return s;
 }
 
@@ -104,6 +155,15 @@ void ConfigStore::load() {
         const std::string dir = dirname_of(path_);
         std::optional<std::string> config_txt = read_file(dir + "/config.txt");
         std::map<std::string, std::string> preset_files;
+#if defined(_WIN32)
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(fs_path(dir + "/presets"), ec)) {
+            const std::string name = win::narrow(entry.path().filename().wstring());
+            if (name.size() > 4 && name.compare(name.size() - 4, 4, ".txt") == 0) {
+                if (auto contents = read_file(dir + "/presets/" + name)) preset_files[name] = *contents;
+            }
+        }
+#else
         if (DIR* d = opendir((dir + "/presets").c_str())) {
             while (struct dirent* entry = readdir(d)) {
                 std::string name = entry->d_name;
@@ -113,6 +173,7 @@ void ConfigStore::load() {
             }
             closedir(d);
         }
+#endif
         if (config_txt || !preset_files.empty()) {
             write(config::migrate_legacy(config_txt.value_or(""), preset_files));
         } else {
@@ -221,6 +282,57 @@ bool ConfigStore::write(const std::string& text) {
     // Through a symlink to the real file, so a sink.toml kept in a dotfiles
     // repo and linked into place stays linked.
     std::string target = path_;
+#if defined(_WIN32)
+    {
+        std::error_code ec;
+        const std::filesystem::path real = std::filesystem::canonical(fs_path(path_), ec);
+        if (!ec) {
+            target = win::narrow(real.wstring());
+            for (char& c : target) if (c == '\\') c = '/';
+        }
+    }
+    const std::string dir = dirname_of(target);
+    make_dirs(dir);
+
+    // Written beside the file and moved over it, for the same reason as below.
+    // ReplaceFileW keeps the original's ACL and attributes, which is what the
+    // mode copying does on macOS; MoveFileEx covers there being no file yet.
+    const std::wstring wtarget = win::widen(target);
+    std::wstring wtmp;
+    win::Handle tmp_file;
+    for (int attempt = 0; attempt < 100 && !tmp_file; ++attempt) {
+        wtmp = win::widen(dir + "/.sink.toml." + std::to_string(GetCurrentProcessId()) + "." +
+                          std::to_string(GetTickCount64() + attempt));
+        tmp_file = win::Handle(CreateFileW(wtmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                           FILE_ATTRIBUTE_NORMAL, nullptr));
+    }
+    if (!tmp_file) {
+        std::cerr << "sink.toml: can't save: error " << GetLastError() << std::endl;
+        return false;
+    }
+    bool ok = true;
+    for (size_t done = 0; ok && done < text.size();) {
+        DWORD wrote = 0;
+        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(text.size() - done, 1u << 30));
+        if (!WriteFile(tmp_file.h, text.data() + done, chunk, &wrote, nullptr) || wrote == 0) ok = false;
+        else done += wrote;
+    }
+    ok = ok && FlushFileBuffers(tmp_file.h);
+    tmp_file.reset();
+    if (ok) {
+        if (GetFileAttributesW(wtarget.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            ok = ReplaceFileW(wtarget.c_str(), wtmp.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr);
+        } else {
+            ok = MoveFileExW(wtmp.c_str(), wtarget.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+        }
+    }
+    if (!ok) {
+        std::cerr << "sink.toml: can't save: error " << GetLastError() << std::endl;
+        DeleteFileW(wtmp.c_str());
+        return false;
+    }
+    return true;
+#else
     char resolved[PATH_MAX];
     if (realpath(path_.c_str(), resolved)) target = resolved;
     const std::string dir = dirname_of(target);
@@ -255,6 +367,7 @@ bool ConfigStore::write(const std::string& text) {
         return false;
     }
     return true;
+#endif
 }
 
 // ---- Changes -------------------------------------------------------------------
