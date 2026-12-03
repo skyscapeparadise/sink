@@ -87,7 +87,7 @@ if(MSVC)
     include_directories(BEFORE SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/src/compat/win")
     # WIC for pictures (picture.cpp) and the COM it runs on.
     # comctl32 for window subclassing and dwmapi for the frame (win_frame.cpp).
-    link_libraries(windowscodecs shlwapi ole32 comctl32 dwmapi dcomp)
+    link_libraries(windowscodecs shlwapi ole32 comctl32 dwmapi dcomp dwrite)
 else()
     add_compile_definitions(_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST)
     add_compile_options(

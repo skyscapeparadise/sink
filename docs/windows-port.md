@@ -140,6 +140,15 @@ Done:
       has them). AltGr, which Windows reports as Ctrl+Alt, isn't taken for
       Ctrl+Alt. The Windows key, Alt+F4, Alt+Tab and Ctrl+Esc are reserved.
       Links open on Ctrl+click.
+- [x] **Fonts** (`system_fonts.cpp`): DirectWrite in place of CoreText. A
+      font is found by family (any case), full or PostScript name, and
+      DirectWrite says which face of a `.ttc` it means. The fallback chain
+      has Windows' faces where macOS has its own -- Consolas for box drawing,
+      Segoe UI Symbol for braille and symbols, Microsoft YaHei for CJK,
+      Segoe UI Emoji (in colour, through FreeType's COLR support) -- and,
+      for anything none of them covers, DirectWrite's own fallback is asked
+      once per character and the font it names joins the chain: Hangul,
+      Arabic, Devanagari and the rest. Tested with all of those.
 
 Next, roughly in order:
 
@@ -149,23 +158,21 @@ Next, roughly in order:
 2. **Windows 11 materials:** acrylic (`DWMWA_SYSTEMBACKDROP_TYPE`) for the
    frosted glass and Mica behind the title bar ("title_bar", macOS's
    vibrancy), where Windows 11 has them. Needs testing on Windows 11.
-3. **Fonts:** DirectWrite in place of CoreText (`system_fonts.cpp`), for
-   lookup by name and fallback.
-4. **Video:** zero-copy D3D11 frames to the GPU (they go through the CPU
+3. **Video:** zero-copy D3D11 frames to the GPU (they go through the CPU
    today), and HDR through SDL's scRGB swapchain.
-5. **Shell integration:** PowerShell (prompt hooks for OSC 133 and OSC 7),
+4. **Shell integration:** PowerShell (prompt hooks for OSC 133 and OSC 7),
    cmd (PROMPT with escapes), Git Bash (the existing bash script, paths as
    `C:/...`), WSL (WSLENV to carry the variables in, `/mnt/c` paths, OSC 7
    paths that are Linux paths).
-6. **sinkview:** a small console-subsystem `sinkview.exe` beside a GUI
+5. **sinkview:** a small console-subsystem `sinkview.exe` beside a GUI
    `sink.exe` (a GUI program can't write to the console it's started from).
-7. **Packaging and updates:** installer (MSIX or Inno Setup), code signing,
+6. **Packaging and updates:** installer (MSIX or Inno Setup), code signing,
    an update path in place of Sparkle.
-8. **CI:** a `windows-latest` job beside the macOS one.
-9. **Port `prompt_editing_e2e`** onto PTYBridge with a PowerShell variant.
-10. **macOS on the shared shaders:** time SPIRV-Cross's Metal against the
-    hand-written shaders on a Mac, and drop the hand-written ones if it keeps
-    up.
+7. **CI:** a `windows-latest` job beside the macOS one.
+8. **Port `prompt_editing_e2e`** onto PTYBridge with a PowerShell variant.
+9. **macOS on the shared shaders:** time SPIRV-Cross's Metal against the
+   hand-written shaders on a Mac, and drop the hand-written ones if it keeps
+   up.
 
 ## Open problems
 

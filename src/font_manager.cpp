@@ -11,6 +11,7 @@
 
 std::string FontManager::bundled_fallback_path_;
 FontManager::FontLookup FontManager::font_lookup_;
+FontManager::FallbackLookup FontManager::fallback_lookup_;
 
 namespace {
 
@@ -50,7 +51,7 @@ int face_index(const std::string& path, const std::string& family, const std::st
 }
 
 bool is_path(const std::string& font) {
-    return font.find('/') != std::string::npos;
+    return font.find_first_of("/\\") != std::string::npos;  // backslashes too, on Windows
 }
 
 } // namespace
@@ -81,7 +82,8 @@ static std::optional<FaceFile> resolve_font(const std::string& font, const FontM
     std::optional<FaceFile> result;
     if (lookup) {
         if (std::optional<FontManager::NamedFont> found = lookup(font)) {
-            result = FaceFile{ found->path, face_index(found->path, found->family, found->style) };
+            result = FaceFile{ found->path, found->face >= 0 ? found->face
+                                                            : face_index(found->path, found->family, found->style) };
         }
     }
     if (result) resolved[font] = result;
@@ -109,12 +111,41 @@ bool FontManager::initialize() {
     return true;
 }
 
-// First fallback face that covers this codepoint, or nullptr.
+// First fallback face that covers this codepoint, or nullptr. When none
+// does, the system's fallback is asked (once per codepoint) and the font it
+// names joins the chain.
 TTF_Font* FontManager::first_fallback_with(char32_t codepoint) const {
     for (TTF_Font* f : fallback_fonts_) {
         if (f && TTF_FontHasGlyph(f, codepoint)) return f;
     }
-    return nullptr;
+    if (!fallback_lookup_ || fallback_size_ <= 0.0f || codepoint < 0x20 || fallback_misses_.count(codepoint)) {
+        return nullptr;
+    }
+    fallback_misses_.insert(codepoint);  // whatever happens, not asked again
+    // The emoji face has its own place in the chain, drawn in colour; the
+    // system would name it too, and as a fallback it'd be drawn as text.
+    if (emoji_font_ && TTF_FontHasGlyph(emoji_font_, codepoint)) return nullptr;
+    std::optional<NamedFont> found = fallback_lookup_(codepoint);
+    if (!found || fallback_files_.count(found->path + "#" + std::to_string(found->face))) return nullptr;
+    fallback_files_.insert(found->path + "#" + std::to_string(found->face));
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_SetStringProperty(props, TTF_PROP_FONT_CREATE_FILENAME_STRING, found->path.c_str());
+    SDL_SetFloatProperty(props, TTF_PROP_FONT_CREATE_SIZE_FLOAT, fallback_size_);
+    SDL_SetNumberProperty(props, TTF_PROP_FONT_CREATE_FACE_NUMBER, std::max(0, found->face));
+    TTF_Font* font = TTF_OpenFontWithProperties(props);
+    SDL_DestroyProperties(props);
+    if (!font) return nullptr;
+    fallback_fonts_.push_back(font);
+    return TTF_FontHasGlyph(font, codepoint) ? font : nullptr;
+}
+
+void FontManager::clear_fallbacks() {
+    for (TTF_Font*& fb : fallback_fonts_) {
+        if (fb) TTF_CloseFont(fb);
+    }
+    fallback_fonts_.clear();
+    fallback_files_.clear();
+    fallback_misses_.clear();
 }
 
 void FontManager::cleanup() {
@@ -136,10 +167,7 @@ void FontManager::cleanup() {
         TTF_CloseFont(emoji_font_);
         emoji_font_ = nullptr;
     }
-    for (TTF_Font*& fb : fallback_fonts_) {
-        if (fb) TTF_CloseFont(fb);
-    }
-    fallback_fonts_.clear();
+    clear_fallbacks();
     if (ligature_font_) {
         TTF_CloseFont(ligature_font_);
         ligature_font_ = nullptr;
@@ -179,10 +207,7 @@ bool FontManager::load_font(SDL_Renderer* renderer, const std::string& font, flo
         TTF_CloseFont(emoji_font_);
         emoji_font_ = nullptr;
     }
-    for (TTF_Font*& fb : fallback_fonts_) {
-        if (fb) TTF_CloseFont(fb);
-    }
-    fallback_fonts_.clear();
+    clear_fallbacks();
     if (ligature_font_) {
         TTF_CloseFont(ligature_font_);
         ligature_font_ = nullptr;
@@ -229,40 +254,56 @@ bool FontManager::load_font(SDL_Renderer* renderer, const std::string& font, flo
     font_bold_italic_ = open_face(*file, font_size);
     if (font_bold_italic_) TTF_SetFontStyle(font_bold_italic_, TTF_STYLE_BOLD | TTF_STYLE_ITALIC);
 
-    // Load fallback emoji font
-    emoji_font_ = TTF_OpenFont("/System/Library/Fonts/Apple Color Emoji.ttc", font_size);
-    if (!emoji_font_) {
-        std::cerr << "Warning: Failed to open Apple Color Emoji font. Emoji support may be degraded." << std::endl;
-    }
-
-    // Fallback chain for codepoints the configured font doesn't cover. Each
-    // group lists alternatives because the exact files differ across macOS
-    // releases; the first that opens wins. Missing entries are not fatal --
-    // a codepoint no face covers still ends up as a space, as before.
+    // The system's own faces, for what the configured font doesn't cover.
     struct FallbackGroup {
         const char* purpose;
-        const char* paths[4];
+        std::vector<std::string> paths;  // alternatives: the first that opens wins
     };
-    static const FallbackGroup kFallbacks[] = {
+#if defined(_WIN32)
+    // Windows keeps them all in one folder; WINDIR is ASCII in practice.
+    const char* windir = std::getenv("WINDIR");
+    const std::string fonts = std::string(windir && *windir ? windir : "C:\\Windows") + "\\Fonts\\";
+    const std::string emoji_path = fonts + "seguiemj.ttf";  // Segoe UI Emoji
+    const char* emoji_name = "Segoe UI Emoji";
+    const FallbackGroup kFallbacks[] = {
+        // Box drawing, blocks, arrows: Consolas, the console's own face, so
+        // they're cell-shaped. Then Segoe UI Symbol for braille and the
+        // rest; Microsoft YaHei for CJK (DirectWrite's fallback finds the
+        // rest -- Hangul, other scripts -- as they turn up).
+        { "symbols/box-drawing", { fonts + "consola.ttf", fonts + "cour.ttf" } },
+        { "symbols", { fonts + "seguisym.ttf" } },
+        { "CJK", { fonts + "msyh.ttc", fonts + "YuGothR.ttc", fonts + "meiryo.ttc" } },
+    };
+#else
+    const std::string emoji_path = "/System/Library/Fonts/Apple Color Emoji.ttc";
+    const char* emoji_name = "Apple Color Emoji";
+    // Each group lists alternatives because the exact files differ across
+    // macOS releases. Missing entries are not fatal -- a codepoint no face
+    // covers still ends up as a space, as before.
+    const FallbackGroup kFallbacks[] = {
         // Box-drawing, block elements, geometric shapes, arrows, technical
         // symbols: what ncurses frames and ESC ( 0 line drawing need.
         { "symbols/box-drawing", {
             "/System/Library/Fonts/Menlo.ttc",
             "/System/Library/Fonts/SFNSMono.ttf",
-            "/System/Library/Fonts/Monaco.ttf",
-            nullptr } },
+            "/System/Library/Fonts/Monaco.ttf" } },
         // Braille (spinners, plots) and the math, arrow and technical
         // symbols the faces above still miss.
         { "symbols", {
-            "/System/Library/Fonts/Apple Symbols.ttf",
-            nullptr } },
+            "/System/Library/Fonts/Apple Symbols.ttf" } },
         // CJK ideographs and kana.
         { "CJK", {
             "/System/Library/Fonts/PingFang.ttc",
             "/System/Library/Fonts/Hiragino Sans GB.ttc",
-            "/System/Library/Fonts/STHeiti Light.ttc",
-            nullptr } },
+            "/System/Library/Fonts/STHeiti Light.ttc" } },
     };
+#endif
+
+    emoji_font_ = TTF_OpenFont(emoji_path.c_str(), font_size);
+    if (!emoji_font_) {
+        std::cerr << "Warning: Failed to open " << emoji_name << ". Emoji support may be degraded." << std::endl;
+    }
+    fallback_size_ = font_size;  // for the system fallback (first_fallback_with)
     if (!bundled_fallback_path_.empty() && !same_file(bundled_fallback_path_, font_path)) {
         if (TTF_Font* neon = TTF_OpenFont(bundled_fallback_path_.c_str(), font_size)) {
             fallback_fonts_.push_back(neon);
@@ -273,8 +314,9 @@ bool FontManager::load_font(SDL_Renderer* renderer, const std::string& font, flo
     }
     for (const FallbackGroup& group : kFallbacks) {
         TTF_Font* opened = nullptr;
-        for (int i = 0; i < 4 && group.paths[i] && !opened; ++i) {
-            opened = TTF_OpenFont(group.paths[i], font_size);
+        for (size_t i = 0; i < group.paths.size() && !opened; ++i) {
+            opened = TTF_OpenFont(group.paths[i].c_str(), font_size);
+            if (opened) fallback_files_.insert(group.paths[i] + "#0");
         }
         if (opened) {
             fallback_fonts_.push_back(opened);

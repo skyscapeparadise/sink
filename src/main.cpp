@@ -2085,7 +2085,12 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     FontManager::set_font_lookup([](const std::string& name) -> std::optional<FontManager::NamedFont> {
         std::optional<system_fonts::Found> found = system_fonts::find(name);
         if (!found) return std::nullopt;
-        return FontManager::NamedFont{ found->path, found->family, found->style };
+        return FontManager::NamedFont{ found->path, found->family, found->style, found->face };
+    });
+    FontManager::set_fallback_lookup([](char32_t codepoint) -> std::optional<FontManager::NamedFont> {
+        std::optional<system_fonts::Found> found = system_fonts::fallback_for(codepoint);
+        if (!found) return std::nullopt;
+        return FontManager::NamedFont{ found->path, found->family, found->style, found->face };
     });
 
     // Load config if present (may override the defaults above with the
