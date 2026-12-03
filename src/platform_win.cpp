@@ -86,8 +86,9 @@ void set_macos_window_backdrop(SDL_Window* sdl_win, int backdrop, float roughnes
     win_frame::set_blur(sdl_win, backdrop == 1 && roughness > 0.0f);
 }
 
-// Taskbar overlay icon (ITaskbarList3) to come.
-void set_dock_badge(const char*) {}
+// macOS badges the Dock icon only with the broadcast warning; Windows shows
+// its own warning icon over the taskbar buttons instead of the text.
+void set_dock_badge(const char* label) { win_frame::set_badge(label && *label); }
 
 // The Windows print dialog to come.
 void trigger_print_dialog(const char*) {}

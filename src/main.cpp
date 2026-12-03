@@ -44,6 +44,7 @@ static void render_title_bar(AppState* state, TerminalWindow* tw);
 static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float y);
 static bool route_menu_event(AppState* state, TerminalWindow* tw, SDL_Event* event, SDL_WindowID win_id);
 static std::vector<title_bar::MenuItem> menu_items(AppState* state);
+static bool tab_strip_event(AppState* state, TerminalWindow* tw, SDL_Event* event);
 #endif
 
 // Forward declaration of loop iteration handler
@@ -2232,6 +2233,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
     for (TerminalWindow* tw : state->windows) {
         if (tw->menu.open && route_menu_event(state, tw, event, win_id)) return SDL_APP_CONTINUE;
     }
+    if (tab_strip_event(state, target_tw, event)) return SDL_APP_CONTINUE;
 #endif
 
     if (event->type == SDL_EVENT_WINDOW_FOCUS_GAINED ||
@@ -3377,6 +3379,29 @@ static void render_title_bar(AppState* state, TerminalWindow* tw) {
     title_bar::draw_menu(tw->renderer, tw->title_font, tw->menu, s);
 }
 
+// A tab being dragged along the strip, from when it's pressed. Each tab is
+// a window, and pressing one shows it, so the rest of the drag may arrive
+// at the window that was showing before (it keeps the mouse captured): any
+// window of the group will do, since they're all in one place.
+struct TabDrag {
+    bool active = false;
+    SDL_Window* window = nullptr;  // any tab of the group
+    int index = -1;                // where the dragged tab is now
+    float press_x = 0.0f;
+};
+static TabDrag g_tab_drag;
+
+// Closes the index-th tab of `tw`'s group through the same event as closing
+// the window itself, so it goes the way every other close does.
+static void close_tab_at(TerminalWindow* tw, int index) {
+    const std::vector<SDL_Window*> tabs = win_frame::tabs_of(tw->window);
+    if (index < 0 || index >= static_cast<int>(tabs.size())) return;
+    SDL_Event e{};
+    e.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+    e.window.windowID = SDL_GetWindowID(tabs[index]);
+    SDL_PushEvent(&e);
+}
+
 // A click in the title bar's own controls (Windows sends the rest of the
 // strip -- dragging, the caption buttons -- to the window manager instead).
 static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float y) {
@@ -3388,19 +3413,11 @@ static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float 
         break;
     case title_bar::Hit::Tab:
         win_frame::select_tab(tw->window, tab);
+        g_tab_drag = { true, tw->window, tab, x };  // it may become a drag (tab_strip_event)
         break;
-    case title_bar::Hit::TabClose: {
-        // Through the same event as closing the window itself, so it goes
-        // the way every other close does.
-        const std::vector<SDL_Window*> tabs = win_frame::tabs_of(tw->window);
-        if (tab >= 0 && tab < static_cast<int>(tabs.size())) {
-            SDL_Event e{};
-            e.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
-            e.window.windowID = SDL_GetWindowID(tabs[tab]);
-            SDL_PushEvent(&e);
-        }
+    case title_bar::Hit::TabClose:
+        close_tab_at(tw, tab);
         break;
-    }
     case title_bar::Hit::Menu: {
         const SDL_FRect& b = tw->title_layout.menu;
         title_bar::open_menu(tw->menu, menu_items(state), { b.x, b.y + b.h + 4 });
@@ -3409,6 +3426,48 @@ static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float 
     case title_bar::Hit::None:
         break;
     }
+}
+
+// The strip's tabs, beyond clicks: a middle click closes one, as in every
+// browser, and a pressed tab can be dragged to another place. True when the
+// event was for that and goes no further.
+static bool tab_strip_event(AppState*, TerminalWindow* tw, SDL_Event* event) {
+    if (!tw) return false;
+    if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.button == SDL_BUTTON_MIDDLE &&
+        event->button.y < get_top_offset_pts(tw)) {
+        int tab = -1;
+        const title_bar::Hit hit = title_bar::hit(tw->title_layout, event->button.x, event->button.y, &tab);
+        if ((hit == title_bar::Hit::Tab || hit == title_bar::Hit::TabClose) &&
+            win_frame::tabs_of(tw->window).size() > 1) {
+            close_tab_at(tw, tab);
+            return true;
+        }
+        return false;
+    }
+    if (!g_tab_drag.active) return false;
+    if (event->type == SDL_EVENT_MOUSE_BUTTON_UP && event->button.button == SDL_BUTTON_LEFT) {
+        g_tab_drag.active = false;
+        return false;
+    }
+    if (event->type != SDL_EVENT_MOUSE_MOTION) return false;
+    if (!(event->motion.state & SDL_BUTTON_LMASK) ||
+        win_frame::tabs_of(tw->window) != win_frame::tabs_of(g_tab_drag.window)) {
+        g_tab_drag.active = false;  // let go somewhere sink didn't see, or another window
+        return false;
+    }
+    if (std::fabs(event->motion.x - g_tab_drag.press_x) < 6.0f) return true;  // a click, so far
+    // Over another tab's slot: the dragged tab moves there, and the others
+    // close up behind it.
+    const std::vector<SDL_FRect>& slots = tw->title_layout.tabs;
+    for (int i = 0; i < static_cast<int>(slots.size()); ++i) {
+        const SDL_FRect& s = slots[i];
+        if (event->motion.x >= s.x && event->motion.x < s.x + s.w && i != g_tab_drag.index) {
+            win_frame::move_tab(tw->window, g_tab_drag.index, i);
+            g_tab_drag.index = i;
+            break;
+        }
+    }
+    return true;
 }
 
 // ---- the menu (title_bar.hpp) ---------------------------------------------------

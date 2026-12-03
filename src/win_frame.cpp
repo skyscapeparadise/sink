@@ -18,6 +18,8 @@
 #include <commctrl.h>
 #include <dcomp.h>
 #include <dwmapi.h>
+#include <shellapi.h>
+#include <shobjidl.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -138,6 +140,32 @@ Caption caption_for(WPARAM hit) {
 // Shows `target` where `from` is, in the same state, then hides `from`: a
 // tab switch. Win32 rather than SDL calls, since this also runs from inside
 // the window procedure while a window is being destroyed.
+// ---- the taskbar badge ----
+// Windows' own warning icon over the taskbar button while input is
+// broadcast (macOS badges the Dock icon the same way).
+bool g_badge = false;
+
+UINT taskbar_button_created() {
+    static const UINT msg = RegisterWindowMessageW(L"TaskbarButtonCreated");
+    return msg;
+}
+
+void apply_badge(HWND hwnd) {
+    static ITaskbarList3* taskbar = [] {
+        ITaskbarList3* t = nullptr;
+        if (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&t)))) return t;
+        if (FAILED(t->HrInit())) { t->Release(); t = nullptr; }
+        return t;
+    }();
+    static HICON warning = [] {
+        SHSTOCKICONINFO info{};
+        info.cbSize = sizeof(info);
+        return SUCCEEDED(SHGetStockIconInfo(SIID_WARNING, SHGSI_ICON | SHGSI_SMALLICON, &info)) ? info.hIcon : nullptr;
+    }();
+    if (!taskbar || !hwnd) return;
+    taskbar->SetOverlayIcon(hwnd, g_badge ? warning : nullptr, g_badge ? L"Broadcasting input" : nullptr);
+}
+
 void swap_in(HWND target, HWND from) {
     if (!target) return;
     WINDOWPLACEMENT wp{};
@@ -184,6 +212,13 @@ LRESULT CALLBACK frame_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, U
 
     // A window with Windows' own title bar only needs the zoom handling.
     if (!f.custom && msg != WM_GETDPISCALEDSIZE && msg != WM_DPICHANGED && msg != WM_NCDESTROY) {
+        return DefSubclassProc(hwnd, msg, wparam, lparam);
+    }
+
+    // Every time a tab is shown it gets a new taskbar button, without the
+    // badge the last one had.
+    if (msg == taskbar_button_created()) {
+        apply_badge(hwnd);
         return DefSubclassProc(hwnd, msg, wparam, lparam);
     }
 
@@ -414,6 +449,26 @@ void select_tab(SDL_Window* window, int index) {
     HWND from = hwnd_of(group.tabs[group.selected]);
     group.selected = index;
     swap_in(hwnd_of(group.tabs[index]), from);
+}
+
+void move_tab(SDL_Window* window, int from, int to) {
+    auto it = g_groups.find(window);
+    if (it == g_groups.end()) return;
+    Group& group = *it->second;
+    const int n = static_cast<int>(group.tabs.size());
+    if (from < 0 || from >= n || to < 0 || to >= n || from == to) return;
+    SDL_Window* showing = group.tabs[group.selected];
+    SDL_Window* moved = group.tabs[from];
+    group.tabs.erase(group.tabs.begin() + from);
+    group.tabs.insert(group.tabs.begin() + to, moved);
+    group.selected = static_cast<int>(std::find(group.tabs.begin(), group.tabs.end(), showing) - group.tabs.begin());
+}
+
+void set_badge(bool warning) {
+    g_badge = warning;
+    for (const auto& [hwnd, frame] : g_frames) {
+        if (frame.custom && IsWindowVisible(hwnd)) apply_badge(hwnd);
+    }
 }
 
 void show_new_window(SDL_Window* window) {

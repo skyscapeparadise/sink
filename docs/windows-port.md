@@ -149,12 +149,16 @@ Done:
       for anything none of them covers, DirectWrite's own fallback is asked
       once per character and the font it names joins the chain: Hangul,
       Arabic, Devanagari and the rest. Tested with all of those.
+- [x] **Tabs:** dragging a tab along the strip reorders it (the drag carries
+      on in whichever tab's window Windows sends it to, since pressing a tab
+      shows it); a middle click closes one. While input is broadcast, sink's
+      taskbar buttons carry Windows' warning icon, as macOS badges the Dock
+      icon: set again whenever a tab is shown, since each gets a new button.
 
 Next, roughly in order:
 
-1. **Tabs and the rest of the window:** reordering tabs by dragging,
-   middle-click to close; the taskbar badge (ITaskbarList3); printing (then
-   Print… joins the menu).
+1. **Printing** (then Print… joins the menu): the terminal's text through
+   the Windows print dialog.
 2. **Windows 11 materials:** acrylic (`DWMWA_SYSTEMBACKDROP_TYPE`) for the
    frosted glass and Mica behind the title bar ("title_bar", macOS's
    vibrancy), where Windows 11 has them. Needs testing on Windows 11.

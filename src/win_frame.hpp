@@ -55,8 +55,15 @@ void add_tab(SDL_Window* parent, SDL_Window* child);
 std::vector<SDL_Window*> tabs_of(SDL_Window* window, int* selected = nullptr);
 // Shows the index-th tab (0-based) of `window`'s group.
 void select_tab(SDL_Window* window, int index);
+// Moves the tab at `from` to `to` (both 0-based) in `window`'s group; the
+// one showing stays showing.
+void move_tab(SDL_Window* window, int from, int to);
 // Shows a window that isn't in a group yet (a new window, not a new tab).
 void show_new_window(SDL_Window* window);
+
+// Windows' warning icon over sink's taskbar buttons, or none: what macOS
+// shows as a badge on the Dock icon (while input is broadcast).
+void set_badge(bool warning);
 
 // Call after each SDL_RenderPresent. New windows and tabs are shown only
 // once they have drawn a frame (add_tab and show_new_window wait for it);
