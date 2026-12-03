@@ -16,6 +16,7 @@
 
 #include <windows.h>
 #include <commctrl.h>
+#include <dcomp.h>
 #include <dwmapi.h>
 #include <windowsx.h>
 
@@ -42,6 +43,23 @@ struct Frame {
     Caption hovered = kNone;
     Caption pressed = kNone;
     bool tracking_leave = false;
+    // The see-through window's picture (bind_swapchain): SDL's swapchain in
+    // a DirectComposition visual over the window.
+    IDCompositionDevice* dcomp = nullptr;
+    IDCompositionTarget* target = nullptr;
+    IDCompositionVisual* visual = nullptr;
+    void* bound_swapchain = nullptr;
+    bool blur = false;
+
+    void release_composition() {
+        if (visual) visual->Release();
+        if (target) target->Release();
+        if (dcomp) dcomp->Release();
+        visual = nullptr;
+        target = nullptr;
+        dcomp = nullptr;
+        bound_swapchain = nullptr;
+    }
 };
 
 struct Group {
@@ -287,6 +305,7 @@ LRESULT CALLBACK frame_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, U
 
     case WM_NCDESTROY: {
         RemoveWindowSubclass(hwnd, frame_proc, kSubclassId);
+        it->second.release_composition();
         g_frames.erase(it);
         return DefSubclassProc(hwnd, msg, wparam, lparam);
     }
@@ -401,7 +420,52 @@ void show_new_window(SDL_Window* window) {
     g_pending.push_back({ window, nullptr });  // shown once it has drawn (presented())
 }
 
+void bind_swapchain(SDL_Window* window) {
+    Frame* f = frame_of(window);
+    if (!f) return;
+    // SDL publishes it in its D3D12 backend (vendor/patches/
+    // sdl3-d3d12-transparent-window.patch), and makes a new one when the
+    // renderer is made again (hdr console) or the swapchain's mode changes.
+    void* swapchain = SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+                                             "SDL.window.d3d12.composition_swapchain", nullptr);
+    if (swapchain == f->bound_swapchain) return;
+    f->release_composition();
+    if (!swapchain) return;
+    HWND hwnd = hwnd_of(window);
+    // Topmost: over the window's own (GDI) surface, which stays empty.
+    if (FAILED(DCompositionCreateDevice(nullptr, __uuidof(IDCompositionDevice), reinterpret_cast<void**>(&f->dcomp))) ||
+        FAILED(f->dcomp->CreateTargetForHwnd(hwnd, TRUE, &f->target)) ||
+        FAILED(f->dcomp->CreateVisual(&f->visual)) ||
+        FAILED(f->visual->SetContent(static_cast<IUnknown*>(swapchain))) ||
+        FAILED(f->target->SetRoot(f->visual)) ||
+        FAILED(f->dcomp->Commit())) {
+        f->release_composition();
+        return;
+    }
+    f->bound_swapchain = swapchain;
+}
+
+void set_blur(SDL_Window* window, bool on) {
+    Frame* f = frame_of(window);
+    if (!f || f->blur == on) return;
+    f->blur = on;
+    // SetWindowCompositionAttribute's accent policy: the blur Windows
+    // Terminal and the taskbar have used since Windows 10, behind whatever
+    // the window leaves see-through. Undocumented, so looked up rather than
+    // linked; without it the glass is just clear.
+    struct AccentPolicy { int state; int flags; DWORD gradient; int animation; };
+    struct CompositionData { int attribute; void* data; SIZE_T size; };
+    using SetAttribute = BOOL(WINAPI*)(HWND, CompositionData*);
+    static const auto set_attribute = reinterpret_cast<SetAttribute>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute"));
+    if (!set_attribute) return;
+    AccentPolicy accent = { on ? 3 /* ACCENT_ENABLE_BLURBEHIND */ : 0 /* ACCENT_DISABLED */, 0, 0, 0 };
+    CompositionData data = { 19 /* WCA_ACCENT_POLICY */, &accent, sizeof(accent) };
+    set_attribute(hwnd_of(window), &data);
+}
+
 void presented(SDL_Window* window) {
+    bind_swapchain(window);
     if (g_pending.empty()) return;
     for (auto it = g_pending.begin(); it != g_pending.end(); ++it) {
         if (it->window != window) continue;

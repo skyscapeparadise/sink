@@ -604,7 +604,7 @@ static void apply_background(AppState* state, TerminalWindow* tw, const config::
         }
     }
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)
     set_macos_window_backdrop(tw->window, tw->backdrop == Backdrop::Frosted ? 1 : 0, tw->glass_roughness);
 #endif
 }
@@ -946,8 +946,11 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
     // Hidden until sink's title bar is in place and, for a tab, until it's
     // been put where its group is (see the end of this function) -- shown
     // straight away it would flash a white Windows title bar, or a tab at
-    // the default position.
-    const SDL_WindowFlags platform_flags = SDL_WINDOW_HIDDEN;
+    // the default position. Transparent, for the clear and frosted glass
+    // backgrounds: SDL then gives the window a swapchain that keeps its
+    // alpha (sink's SDL patch; win_frame::bind_swapchain shows it). The
+    // opaque backgrounds cover every pixel, so they look as before.
+    const SDL_WindowFlags platform_flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_TRANSPARENT;
 #else
     const SDL_WindowFlags platform_flags = 0;
 #endif
@@ -3786,7 +3789,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             state->glass_roughness = rough;
             for (auto* tw : state->windows) {
                 tw->glass_roughness = rough;
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)
                 set_macos_window_backdrop(tw->window, tw->backdrop == Backdrop::Frosted ? 1 : 0, rough);
 #endif
             }

@@ -109,6 +109,22 @@ Done:
       shader has to read both of SDL's vertex outputs, or the registers don't
       line up. macOS still uses the hand-written Metal for sink's own shaders
       until the translated ones have been timed against them there.
+- [x] **The clear and frosted glass backgrounds.** Windows only honours the
+      alpha of a swapchain made for DirectComposition, and SDL's Direct3D 12
+      backend makes one for the window (`CreateSwapChainForHwnd`), which is
+      opaque. So sink carries a second SDL patch
+      (`vendor/patches/sdl3-d3d12-transparent-window.patch`): a window
+      created `SDL_WINDOW_TRANSPARENT` gets a composition swapchain, with
+      premultiplied alpha, published as a window property, and
+      `win_frame::bind_swapchain` puts it in a DirectComposition visual on
+      the window. sink's terminal windows are always made that way; the
+      opaque backgrounds cover every pixel and look as before. Frosted glass
+      adds Windows' blur behind the window (the accent policy, as Windows
+      Terminal used): it has one strength, so roughness only turns it on.
+      Tested on Windows 10, including resizing. (With SDL's GPU debug mode
+      on, SDL asserts on the first frame after a resize, because the
+      renderer sets the new viewport just before the swapchain resizes.
+      Release runs are unaffected.)
 
 Next, roughly in order:
 
@@ -116,12 +132,9 @@ Next, roughly in order:
    now), in sink's style; Ctrl shortcuts in place of Cmd; switching tabs
    from the keyboard, reordering by dragging, middle-click to close; the
    taskbar badge (ITaskbarList3); printing.
-2. **Backdrops:** the clear and frosted glass backgrounds, and Mica behind
-   the title bar on Windows 11. These need a see-through window, which SDL's
-   Direct3D 12 swapchain (`CreateSwapChainForHwnd`) can't give: it takes a
-   swapchain made for DirectComposition, with premultiplied alpha, in SDL
-   (a patch, like the one sink already carries). Then the blur behind it
-   from DWM: acrylic on Windows 10, the system backdrop on 11.
+2. **Windows 11 materials:** acrylic (`DWMWA_SYSTEMBACKDROP_TYPE`) for the
+   frosted glass and Mica behind the title bar ("title_bar", macOS's
+   vibrancy), where Windows 11 has them. Needs testing on Windows 11.
 3. **Fonts:** DirectWrite in place of CoreText (`system_fonts.cpp`), for
    lookup by name and fallback.
 4. **Video:** zero-copy D3D11 frames to the GPU (they go through the CPU

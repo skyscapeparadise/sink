@@ -68,10 +68,16 @@ void zoom_macos_window(SDL_Window* sdl_win) {
     else SDL_MaximizeWindow(sdl_win);
 }
 
-// Mica/acrylic and the blurred desktop come later (DWM); until then the
-// window stays opaque, which every background still draws correctly over.
+// The frosted title bar (Mica on Windows 11) to come.
 void enable_macos_window_vibrancy(SDL_Window*, bool) {}
-void set_macos_window_backdrop(SDL_Window*, int, float) {}
+
+// The windows are always see-through on Windows (win_frame's
+// bind_swapchain); the clear background just draws less than opaque. The
+// frosted glass adds Windows' blur behind, which, unlike macOS's, has one
+// strength: any roughness above none turns it on.
+void set_macos_window_backdrop(SDL_Window* sdl_win, int backdrop, float roughness) {
+    win_frame::set_blur(sdl_win, backdrop == 1 && roughness > 0.0f);
+}
 
 // Taskbar overlay icon (ITaskbarList3) to come.
 void set_dock_badge(const char*) {}

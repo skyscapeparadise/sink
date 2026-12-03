@@ -61,7 +61,20 @@ void show_new_window(SDL_Window* window);
 // Call after each SDL_RenderPresent. New windows and tabs are shown only
 // once they have drawn a frame (add_tab and show_new_window wait for it);
 // shown any sooner, a window is white until its first frame arrives.
+// Also puts the window's swapchain on screen (bind_swapchain).
 void presented(SDL_Window* window);
+
+// ---- see-through windows (the clear and frosted glass backgrounds) -------------
+
+// sink's terminal windows are SDL_WINDOW_TRANSPARENT, which (with sink's SDL
+// patch) gives them a Direct3D swapchain made for DirectComposition: the
+// only kind whose alpha Windows honours. This shows it, in a visual over the
+// window, and again whenever SDL makes a new one.
+void bind_swapchain(SDL_Window* window);
+// The frosted glass: Windows blurs what's behind the window's see-through
+// parts. (macOS's glass also takes a roughness; Windows' blur has one
+// strength.)
+void set_blur(SDL_Window* window, bool on);
 
 } // namespace win_frame
 
