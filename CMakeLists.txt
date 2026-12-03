@@ -354,7 +354,7 @@ if(APPLE)
     list(APPEND SOURCES src/macos_menu.mm)
 elseif(WIN32)
     # The same interface (macos_menu.h), for Windows.
-    list(APPEND SOURCES src/platform_win.cpp src/win_frame.cpp src/title_bar.cpp)
+    list(APPEND SOURCES src/platform_win.cpp src/print_win.cpp src/win_frame.cpp src/title_bar.cpp)
     # sink.exe's icon (windows/sink.ico, made by tools/make_windows_icon.ps1)
     # and version information.
     set(SINK_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/windows/sink.ico")
@@ -726,4 +726,13 @@ if(WIN32)
     target_include_directories(pty_windows_test PRIVATE src ${CMAKE_BINARY_DIR}/generated)
     add_test(NAME pty_windows COMMAND pty_windows_test)
     set_tests_properties(pty_windows PROPERTIES LABELS integration TIMEOUT 300)
+endif()
+
+# Printing on Windows (print_win.cpp), into a PDF through Microsoft Print to
+# PDF, with no dialog. "integration": it goes through the print spooler.
+if(WIN32)
+    add_executable(print_windows_test tests/test_print_windows.cpp src/print_win.cpp)
+    target_include_directories(print_windows_test PRIVATE src)
+    add_test(NAME print_windows COMMAND print_windows_test)
+    set_tests_properties(print_windows PROPERTIES LABELS integration TIMEOUT 120)
 endif()

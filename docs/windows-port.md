@@ -154,27 +154,32 @@ Done:
       shows it); a middle click closes one. While input is broadcast, sink's
       taskbar buttons carry Windows' warning icon, as macOS badges the Dock
       icon: set again whenever a tab is shown, since each gets a new button.
+- [x] **Printing** (`print_win.cpp`): Print… in the menu and Ctrl+Shift+P
+      bring up the Windows print dialog; the text goes out as macOS lays it
+      out (a monospaced 10pt face, Consolas here, lines wrapped, one-inch
+      margins). `print_windows_test` prints through Microsoft Print to PDF
+      without a dialog. (Printing with nothing selected gave blank pages on
+      both systems: `get_all_text` had lost the line that writes each row's
+      characters. Fixed, with a test.)
 
 Next, roughly in order:
 
-1. **Printing** (then Print… joins the menu): the terminal's text through
-   the Windows print dialog.
-2. **Windows 11 materials:** acrylic (`DWMWA_SYSTEMBACKDROP_TYPE`) for the
+1. **Windows 11 materials:** acrylic (`DWMWA_SYSTEMBACKDROP_TYPE`) for the
    frosted glass and Mica behind the title bar ("title_bar", macOS's
    vibrancy), where Windows 11 has them. Needs testing on Windows 11.
-3. **Video:** zero-copy D3D11 frames to the GPU (they go through the CPU
+2. **Video:** zero-copy D3D11 frames to the GPU (they go through the CPU
    today), and HDR through SDL's scRGB swapchain.
-4. **Shell integration:** PowerShell (prompt hooks for OSC 133 and OSC 7),
+3. **Shell integration:** PowerShell (prompt hooks for OSC 133 and OSC 7),
    cmd (PROMPT with escapes), Git Bash (the existing bash script, paths as
    `C:/...`), WSL (WSLENV to carry the variables in, `/mnt/c` paths, OSC 7
    paths that are Linux paths).
-5. **sinkview:** a small console-subsystem `sinkview.exe` beside a GUI
+4. **sinkview:** a small console-subsystem `sinkview.exe` beside a GUI
    `sink.exe` (a GUI program can't write to the console it's started from).
-6. **Packaging and updates:** installer (MSIX or Inno Setup), code signing,
+5. **Packaging and updates:** installer (MSIX or Inno Setup), code signing,
    an update path in place of Sparkle.
-7. **CI:** a `windows-latest` job beside the macOS one.
-8. **Port `prompt_editing_e2e`** onto PTYBridge with a PowerShell variant.
-9. **macOS on the shared shaders:** time SPIRV-Cross's Metal against the
+6. **CI:** a `windows-latest` job beside the macOS one.
+7. **Port `prompt_editing_e2e`** onto PTYBridge with a PowerShell variant.
+8. **macOS on the shared shaders:** time SPIRV-Cross's Metal against the
    hand-written shaders on a Mac, and drop the hand-written ones if it keeps
    up.
 

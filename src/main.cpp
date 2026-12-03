@@ -3547,7 +3547,7 @@ static std::vector<title_bar::MenuItem> menu_items(AppState* state) {
         }),
         separator,
         menu_item(state, "Settings…", "settings"),
-        // (Print… joins these once printing works on Windows.)
+        menu_item(state, "Print…", "print"),
         menu_item(state, "Close Tab", "close_tab"),
         menu_item(state, "Exit", "exit"),
     };

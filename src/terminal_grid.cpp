@@ -2778,7 +2778,13 @@ std::string TerminalGrid::get_all_text() const {
                     limit_col--;
                 }
             }
-            
+
+            // As get_selected_text writes cells: clusters whole, and not the
+            // trailing half of a double-width pair (no codepoint, so a NUL).
+            for (int c = 0; c <= limit_col; ++c) {
+                if (!(row_cells[c].attrs & ATTR_WIDE_CONT)) append_cell_utf8(row_cells[c], text);
+            }
+
             if (!is_wrapped && r < total_rows - 1) {
                 text += "\n";
             }

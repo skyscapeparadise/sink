@@ -1,20 +1,22 @@
 // The Windows implementation of macos_menu.h: the interface main.cpp and
 // settings_ui.cpp use for the app's menus, window chrome and bundle.
 //
-// This first version makes sink run and behave correctly: the request flags
-// work the same as on macOS (main.cpp sets them from key bindings), links open
-// through the shell, full screen and zoom go through SDL, and resources come
-// from the `resources` folder beside sink.exe. What needs design rather than
-// translation is a no-op for now, each marked below and listed in
-// docs/windows-port.md: tabs (Windows has no native tabbed windows, so sink
-// will draw its own), the menu (a modern Windows app has no classic menu bar),
-// the taskbar badge, printing, and Mica/acrylic backdrops.
+// The request flags work the same as on macOS (main.cpp sets them from key
+// bindings and sink's own menu); links open through the shell; full screen
+// and zoom go through SDL; resources come from the `resources` folder beside
+// sink.exe. Tabs, the title bar and the backdrops are win_frame's; printing
+// is here. What's still a no-op is marked below and listed in
+// docs/windows-port.md.
 
 #include "macos_menu.h"
+#include "print_win.hpp"
 #include "win_frame.hpp"
 #include "win_util.hpp"
 
+#include <objbase.h>  // before commdlg.h: PrintDlgEx is declared only with COM
+#include <commdlg.h>
 #include <shellapi.h>
+
 
 #include <atomic>
 #include <cctype>
@@ -90,8 +92,23 @@ void set_macos_window_backdrop(SDL_Window* sdl_win, int backdrop, float roughnes
 // its own warning icon over the taskbar buttons instead of the text.
 void set_dock_badge(const char* label) { win_frame::set_badge(label && *label); }
 
-// The Windows print dialog to come.
-void trigger_print_dialog(const char*) {}
+// The terminal's text (or the selection) through the Windows print dialog;
+// print_win.cpp lays it out as macOS does.
+void trigger_print_dialog(const char* text_utf8) {
+    if (!text_utf8) return;
+    PRINTDLGEXW pd{};
+    pd.lStructSize = sizeof(pd);
+    pd.hwndOwner = GetForegroundWindow();  // the dialog needs one; sink's window is in front
+    pd.Flags = PD_RETURNDC | PD_NOPAGENUMS | PD_NOSELECTION | PD_NOCURRENTPAGE | PD_USEDEVMODECOPIESANDCOLLATE;
+    pd.nStartPage = START_PAGE_GENERAL;
+    pd.nCopies = 1;
+    if (SUCCEEDED(PrintDlgExW(&pd)) && pd.dwResultAction == PD_RESULT_PRINT && pd.hDC) {
+        print_win::print_text(pd.hDC, text_utf8);
+    }
+    if (pd.hDC) DeleteDC(pd.hDC);
+    if (pd.hDevMode) GlobalFree(pd.hDevMode);
+    if (pd.hDevNames) GlobalFree(pd.hDevNames);
+}
 
 // Same rule as macOS: only http, https and mailto, never through a shell.
 // ShellExecuteW hands the URL to its registered handler directly.

@@ -483,6 +483,18 @@ static void test_wide_character_copy() {
     CHECK(sel.find("x\xe4\xbd\xa0y") != std::string::npos);
 }
 
+// What Print takes when nothing is selected: every row's text. A scrolling
+// fix once dropped the characters and left only the newlines, so printing
+// gave blank pages.
+static void test_all_text() {
+    TerminalGrid g; g.resize(20, 4);
+    ANSIParser p;
+    feed(p, g, "hello\r\nx\xe4\xbd\xa0y   \r\nthird");
+    const std::string all = g.get_all_text();
+    CHECK(all.find('\0') == std::string::npos);
+    CHECK(all.rfind("hello\nx\xe4\xbd\xa0y\nthird", 0) == 0);
+}
+
 static void test_cup_and_relative_motion() {
     TerminalGrid g; g.resize(20, 5);
     ANSIParser p;
@@ -2980,6 +2992,7 @@ int main() {
     test_wide_characters();
     test_wide_character_wrap();
     test_wide_character_copy();
+    test_all_text();
     test_error_flash_trigger();
     test_scroll_ring_wraparound();
     test_scrollback_cap_recycles_rows();
