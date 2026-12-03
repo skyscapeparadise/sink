@@ -28,9 +28,10 @@ it is on both.
 In Git Bash (it comes with Git for Windows):
 
 ```sh
-./vendor/build_windows_deps.sh     # zlib, SDL3 (+ sink's patch), SDL3_image,
+./vendor/build_windows_deps.sh     # zlib, SDL3 (+ sink's patches), SDL3_image,
                                    # libpng, FreeType, HarfBuzz, SDL3_ttf,
-                                   # glslang, SPIRV-Cross
+                                   # glslang, SPIRV-Cross, Microsoft's ConPTY
+./vendor/build_ffmpeg_windows.sh   # FFmpeg, in MSYS2 (see the script's top)
 cmake -S . -B build-win -G "Visual Studio 17 2022" -A x64
 cmake --build build-win --config Release
 ctest --test-dir build-win -C Release -LE integration
@@ -39,6 +40,7 @@ ctest --test-dir build-win -C Release -LE integration
 `build_windows_deps.sh` reads every version and SHA-256 from the macOS
 `vendor/build_*.sh` scripts, so the two platforms build the same releases.
 CMake finds Visual Studio's own copy of itself if `cmake` isn't on PATH.
+CI does the same on `windows-2025` (`.github/workflows/ci.yml`).
 
 ## Status
 
@@ -190,6 +192,8 @@ Done:
       a small console `sinkview.exe`, which is also the `sinkdemo` and
       `sinksing` stubs. As `.exe` copies rather than batch files, Git Bash
       runs them by bare name.
+- [x] **CI:** a `windows-2025` job beside the macOS one: the dependencies
+      (cached), the build, and the quick tests.
 
 Next, roughly in order:
 
@@ -201,9 +205,8 @@ Next, roughly in order:
 3. **Packaging and updates:** installer (MSIX or Inno Setup), code signing,
    an update path in place of Sparkle; the Visual C++ runtime, which
    `sink.exe` and the `sinkview.exe` copies need.
-4. **CI:** a `windows-latest` job beside the macOS one.
-5. **Port `prompt_editing_e2e`** onto PTYBridge with a PowerShell variant.
-6. **macOS on the shared shaders:** time SPIRV-Cross's Metal against the
+4. **Port `prompt_editing_e2e`** onto PTYBridge with a PowerShell variant.
+5. **macOS on the shared shaders:** time SPIRV-Cross's Metal against the
    hand-written shaders on a Mac, and drop the hand-written ones if it keeps
    up.
 
