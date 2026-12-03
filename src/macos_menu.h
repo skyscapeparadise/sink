@@ -109,6 +109,8 @@ void set_dock_badge(const char* label_utf8);
 // Brings the window's index-th native tab (1-based) to the front; 9 or more
 // means the last tab, as in Safari and Terminal. No-op without tabs.
 void select_native_tab(SDL_Window* sdl_win, int index);
+// The next (+1) or previous (-1) tab, wrapping round. No-op without tabs.
+void select_adjacent_native_tab(SDL_Window* sdl_win, int delta);
 
 // Shows `key` (a [keybindings] key name, "" for none) with these modifiers as
 // the shortcut of the menu item for `action`, if there is one.

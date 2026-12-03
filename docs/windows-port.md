@@ -125,13 +125,27 @@ Done:
       on, SDL asserts on the first frame after a resize, because the
       renderer sets the new viewport just before the swapchain resizes.
       Release runs are unaffected.)
+- [x] **The menu** behind the title bar's ☰ (`title_bar.cpp`): macOS's menu
+      bar in one card, in sink's style. New Tab/Window and the preset
+      submenus first, then Edit, View and Panes as submenus (a flat list
+      didn't fit a default-size window), then Settings, Close Tab, Exit.
+      Mouse and keyboard (arrows, Enter, Esc); each item shows its key as
+      `[keybindings]` has it.
+- [x] **Shortcuts.** Windows has its own default keys (`keybindings.cpp`),
+      after Windows Terminal: Ctrl+Shift for sink's commands, so Ctrl alone
+      stays the shell's (Ctrl+C, Ctrl+W, Ctrl+V...); Ctrl+=/-/0 and Ctrl+,;
+      Alt+arrows and Alt+Shift+=/- for panes; Ctrl+Tab, Ctrl+Shift+Tab and
+      Ctrl+Alt+1-9 for tabs; F11 for full screen (new actions `next_tab`,
+      `previous_tab` and `full_screen`, unbound on macOS, where the system
+      has them). AltGr, which Windows reports as Ctrl+Alt, isn't taken for
+      Ctrl+Alt. The Windows key, Alt+F4, Alt+Tab and Ctrl+Esc are reserved.
+      Links open on Ctrl+click.
 
 Next, roughly in order:
 
-1. **The menu** behind the title bar's menu button (it opens Settings for
-   now), in sink's style; Ctrl shortcuts in place of Cmd; switching tabs
-   from the keyboard, reordering by dragging, middle-click to close; the
-   taskbar badge (ITaskbarList3); printing.
+1. **Tabs and the rest of the window:** reordering tabs by dragging,
+   middle-click to close; the taskbar badge (ITaskbarList3); printing (then
+   Print… joins the menu).
 2. **Windows 11 materials:** acrylic (`DWMWA_SYSTEMBACKDROP_TYPE`) for the
    frosted glass and Mica behind the title bar ("title_bar", macOS's
    vibrancy), where Windows 11 has them. Needs testing on Windows 11.

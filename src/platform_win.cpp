@@ -52,6 +52,13 @@ void select_native_tab(SDL_Window* sdl_win, int index) {
     win_frame::select_tab(sdl_win, index >= 9 ? count - 1 : index - 1);
 }
 
+void select_adjacent_native_tab(SDL_Window* sdl_win, int delta) {
+    int selected = 0;
+    const int count = static_cast<int>(win_frame::tabs_of(sdl_win, &selected).size());
+    if (count < 2) return;
+    win_frame::select_tab(sdl_win, ((selected + delta) % count + count) % count);
+}
+
 // The tab strip is part of sink's title bar, which main.cpp already makes
 // room for; Windows itself draws nothing above the content.
 float get_native_content_top_inset(SDL_Window*) { return 0.0f; }

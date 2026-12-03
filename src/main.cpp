@@ -42,6 +42,8 @@
 #include "title_bar.hpp"
 static void render_title_bar(AppState* state, TerminalWindow* tw);
 static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float y);
+static bool route_menu_event(AppState* state, TerminalWindow* tw, SDL_Event* event, SDL_WindowID win_id);
+static std::vector<title_bar::MenuItem> menu_items(AppState* state);
 #endif
 
 // Forward declaration of loop iteration handler
@@ -1935,6 +1937,12 @@ static keybindings::Chord chord_of(const SDL_KeyboardEvent& key) {
     c.shift = (key.mod & SDL_KMOD_SHIFT) != 0;
     c.opt = (key.mod & SDL_KMOD_ALT) != 0;
     c.ctrl = (key.mod & SDL_KMOD_CTRL) != 0;
+#if defined(_WIN32)
+    // AltGr arrives as left Ctrl with right Alt. It types characters ({ [ @
+    // on many keyboards), so it mustn't count as Ctrl+Alt, which is how
+    // tabs are picked.
+    if ((key.mod & SDL_KMOD_RALT) && (key.mod & SDL_KMOD_LCTRL)) c.ctrl = c.opt = false;
+#endif
     const SDL_Keycode k = SDL_GetKeyFromScancode(key.scancode, SDL_KMOD_NONE, false);
     switch (k) {
         case SDLK_UP: c.key = "up"; break;
@@ -2039,6 +2047,9 @@ static void run_binding(AppState* state, TerminalWindow* tw, const keybindings::
     else if (a == "previous_pane") set_pane_cycle_requested(-1);
     else if (a == "zoom_pane") set_zoom_pane_requested(true);
     else if (a == "broadcast_input") set_toggle_broadcast_requested(true);
+    else if (a == "full_screen") SDL_SetWindowFullscreen(tw->window, !(SDL_GetWindowFlags(tw->window) & SDL_WINDOW_FULLSCREEN));
+    else if (a == "next_tab") select_adjacent_native_tab(tw->window, 1);
+    else if (a == "previous_tab") select_adjacent_native_tab(tw->window, -1);
     else if (a == "select_last_tab") select_native_tab(tw->window, 9);
     else if (a.compare(0, 11, "select_tab_") == 0) select_native_tab(tw->window, std::atoi(a.c_str() + 11));
 }
@@ -2210,6 +2221,13 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
     if (!target_tw) {
         return SDL_APP_CONTINUE;
     }
+
+#if defined(_WIN32)
+    // While the menu is open it has the pointer and the keyboard.
+    for (TerminalWindow* tw : state->windows) {
+        if (tw->menu.open && route_menu_event(state, tw, event, win_id)) return SDL_APP_CONTINUE;
+    }
+#endif
 
     if (event->type == SDL_EVENT_WINDOW_FOCUS_GAINED ||
         event->type == SDL_EVENT_WINDOW_FOCUS_LOST) {
@@ -2525,7 +2543,13 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
                 // selection -- the same modifier-gated affordance VS Code,
                 // iTerm2, and Kitty all use so a plain click still just
                 // places the cursor/selects.
-                if ((SDL_GetModState() & SDL_KMOD_GUI) && event->button.clicks == 1) {
+#if defined(_WIN32)
+                // Ctrl+Click on Windows, as there.
+                constexpr SDL_Keymod kLinkMod = SDL_KMOD_CTRL;
+#else
+                constexpr SDL_Keymod kLinkMod = SDL_KMOD_GUI;
+#endif
+                if ((SDL_GetModState() & kLinkMod) && event->button.clicks == 1) {
                     uint32_t link_id = target_tw->fpane().lock()->get_cell_at(col, row).hyperlink_id;
                     if (link_id != 0) {
                         std::string uri = target_tw->fpane().lock()->get_hyperlink_uri(link_id);  // a copy: the grid owns the original
@@ -3342,6 +3366,10 @@ static void render_title_bar(AppState* state, TerminalWindow* tw) {
     SDL_SetRenderViewport(tw->renderer, nullptr);
     SDL_SetRenderClipRect(tw->renderer, nullptr);
     title_bar::draw(tw->renderer, tw->title_font, m, l, s, mx, my);
+
+    // The menu, over everything.
+    title_bar::menu_layout(tw->menu, tw->renderer, tw->title_font, s, m.width, static_cast<float>(h));
+    title_bar::draw_menu(tw->renderer, tw->title_font, tw->menu, s);
 }
 
 // A click in the title bar's own controls (Windows sends the rest of the
@@ -3368,13 +3396,162 @@ static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float 
         }
         break;
     }
-    case title_bar::Hit::Menu:
-        // The menu comes next; until then it opens Settings, the one thing
-        // the macOS app menu has that no key binding reaches.
-        set_settings_requested(true);
+    case title_bar::Hit::Menu: {
+        const SDL_FRect& b = tw->title_layout.menu;
+        title_bar::open_menu(tw->menu, menu_items(state), { b.x, b.y + b.h + 4 });
         break;
+    }
     case title_bar::Hit::None:
         break;
+    }
+}
+
+// ---- the menu (title_bar.hpp) ---------------------------------------------------
+
+static title_bar::MenuItem menu_item(const AppState* state, const char* label, const char* action,
+                                     bool checked = false, bool enabled = true) {
+    title_bar::MenuItem item;
+    item.label = label;
+    item.action = action;
+    item.checked = checked;
+    item.enabled = enabled;
+    // The key it's on now, as [keybindings] has it.
+    if (std::optional<keybindings::Chord> k = keybindings::key_for(state->bindings, action)) {
+        item.shortcut = keybindings::label(*k);
+    }
+    return item;
+}
+
+static title_bar::MenuItem submenu(const char* label, std::vector<title_bar::MenuItem> items) {
+    title_bar::MenuItem item;
+    item.label = label;
+    item.submenu = std::move(items);
+    return item;
+}
+
+// macOS's menu bar -- File, Edit, View, Window -- in a list short enough
+// for a small window: what's used most at the top, the rest grouped as
+// the menu bar groups it.
+static std::vector<title_bar::MenuItem> menu_items(AppState* state) {
+    const title_bar::MenuItem separator;
+    title_bar::MenuItem tab_with, window_with;
+    tab_with.label = "New Tab with Preset";
+    window_with.label = "New Window with Preset";
+    for (const std::string& name : current_preset_names()) {
+        title_bar::MenuItem t;
+        t.label = name;
+        t.action = "preset_tab:" + name;
+        t.checked = name == state->active_preset_name;
+        tab_with.submenu.push_back(t);
+        t.action = "preset_window:" + name;
+        window_with.submenu.push_back(t);
+    }
+    tab_with.enabled = !tab_with.submenu.empty();
+    window_with.enabled = !window_with.submenu.empty();
+
+    return {
+        menu_item(state, "New Tab", "new_tab"),
+        menu_item(state, "New Window", "new_window"),
+        tab_with,
+        window_with,
+        separator,
+        submenu("Edit", {
+            menu_item(state, "Copy", "copy"),
+            menu_item(state, "Paste", "paste"),
+            menu_item(state, "Select All", "select_all"),
+            separator,
+            menu_item(state, "Find…", "find"),
+            menu_item(state, "Clear Screen", "clear_screen"),
+        }),
+        submenu("View", {
+            menu_item(state, "Bigger", "font_bigger"),
+            menu_item(state, "Smaller", "font_smaller"),
+            menu_item(state, "Default Size", "font_default"),
+            separator,
+            menu_item(state, "Full Screen", "full_screen"),
+        }),
+        submenu("Panes", {
+            menu_item(state, "Split Right", "split_right"),
+            menu_item(state, "Split Down", "split_down"),
+            menu_item(state, "Zoom Pane", "zoom_pane"),
+            separator,
+            menu_item(state, "Next Pane", "next_pane"),
+            menu_item(state, "Previous Pane", "previous_pane"),
+            menu_item(state, "Broadcast Input", "broadcast_input", state->input_broadcasting),
+            separator,
+            menu_item(state, "Close Pane", "close_pane"),
+        }),
+        separator,
+        menu_item(state, "Settings…", "settings"),
+        // (Print… joins these once printing works on Windows.)
+        menu_item(state, "Close Tab", "close_tab"),
+        menu_item(state, "Exit", "exit"),
+    };
+}
+
+static void run_menu_action(AppState* state, TerminalWindow* tw, const std::string& action) {
+    if (action.empty()) return;
+    state->active_window = tw;  // what the request flags act on
+    for (const auto& [prefix, code] : { std::pair<const char*, int>{ "preset_tab:", 16 },
+                                        std::pair<const char*, int>{ "preset_window:", 15 } }) {
+        const size_t n = std::strlen(prefix);
+        if (action.compare(0, n, prefix) == 0) {
+            // The macOS menu's event (see its handler in SDL_AppEvent).
+            SDL_Event ev{};
+            ev.type = SDL_EVENT_USER;
+            ev.user.code = code;
+            ev.user.data1 = _strdup(action.c_str() + n);
+            SDL_PushEvent(&ev);
+            return;
+        }
+    }
+    if (action == "exit") {
+        SDL_Event ev{};
+        ev.type = SDL_EVENT_QUIT;
+        SDL_PushEvent(&ev);
+        return;
+    }
+    keybindings::Binding b;
+    b.action = action;
+    run_binding(state, tw, b);
+}
+
+// An event while `tw`'s menu is open. True when the menu took it.
+static bool route_menu_event(AppState* state, TerminalWindow* tw, SDL_Event* event, SDL_WindowID win_id) {
+    const bool here = tw->window && win_id == SDL_GetWindowID(tw->window);
+    switch (event->type) {
+    case SDL_EVENT_MOUSE_MOTION:
+        if (here) title_bar::menu_pointer(tw->menu, event->motion.x, event->motion.y);
+        return here;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        if (!here) {
+            title_bar::close_menu(tw->menu);
+            return false;
+        }
+        // A click outside the menu closes it and goes no further: it was
+        // for dismissing the menu, not for the terminal (or the menu
+        // button, which would open it again).
+        run_menu_action(state, tw, title_bar::menu_click(tw->menu, event->button.x, event->button.y));
+        return true;
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+    case SDL_EVENT_MOUSE_WHEEL:
+        return here;
+    case SDL_EVENT_KEY_DOWN:
+        if (!here) return false;
+        run_menu_action(state, tw, title_bar::menu_key(tw->menu, event->key.key));
+        return true;
+    case SDL_EVENT_KEY_UP:
+    case SDL_EVENT_TEXT_INPUT:
+        return here;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+    case SDL_EVENT_WINDOW_MOVED:
+    case SDL_EVENT_WINDOW_RESIZED:
+    case SDL_EVENT_WINDOW_HIDDEN:
+    case SDL_EVENT_WINDOW_MINIMIZED:
+        if (here) title_bar::close_menu(tw->menu);
+        return false;
+    default:
+        return false;
     }
 }
 #endif

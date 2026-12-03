@@ -323,19 +323,26 @@ static void test_shell_settings() {
 }
 
 static void test_keybindings_config() {
+    // A modifier sink can bind on each system: the Windows key belongs to
+    // Windows (keybindings::is_reserved).
+#if defined(_WIN32)
+    const std::string m = "ctrl+alt+";
+#else
+    const std::string m = "cmd+";
+#endif
     config::Config c = read_ok(
         "[keybindings]\n"
-        "\"cmd+shift+e\" = \"split_right\"\n"
-        "\"cmd+k\" = \"none\"\n"
-        "\"cmd+u\" = { text = \"\\u0015\" }\n"
-        "\"cmd+l\" = \"make_coffee\"\n"       // line 5
-        "\"cmd+j\" = 3\n");                     // line 6
+        "\"" + m + "shift+e\" = \"split_right\"\n"
+        "\"" + m + "k\" = \"none\"\n"
+        "\"" + m + "u\" = { text = \"\\u0015\" }\n"
+        "\"" + m + "l\" = \"make_coffee\"\n"       // line 5
+        "\"" + m + "j\" = 3\n");                     // line 6
     config::StringMap kb = config::global_table(c, "keybindings");
     CHECK(kb.size() == 3);
-    CHECK(kb.size() == 3 && kb[2].first == "cmd+u" && kb[2].second == std::string(1, config::kKeybindingText) + "\x15");
+    CHECK(kb.size() == 3 && kb[2].first == m + "u" && kb[2].second == std::string(1, config::kKeybindingText) + "\x15");
     CHECK(has_warning(c, "\"make_coffee\" isn't an action", 5));
     CHECK(has_warning(c, "should be an action's name", 6));
-    CHECK(config::effective_toml(c).find("\"cmd+u\" = { text = \"\\u0015\" }") != std::string::npos);
+    CHECK(config::effective_toml(c).find("\"" + m + "u\" = { text = \"\\u0015\" }") != std::string::npos);
 }
 
 static std::string read_source_file(const std::string& relative) {

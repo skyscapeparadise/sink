@@ -311,6 +311,7 @@ struct TerminalWindow {
     SDL_Renderer* title_font_renderer = nullptr;
     float title_font_px = 0.0f;
     title_bar::Layout title_layout;
+    title_bar::Menu menu;  // the menu button's, while it's open
 #endif
 
     // Focused-pane accessor. The vast majority of call sites (keyboard

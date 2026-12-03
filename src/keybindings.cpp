@@ -5,47 +5,65 @@
 
 namespace keybindings {
 
+// Each action's default keys on macOS, then on Windows. Windows' follow
+// Windows Terminal: Ctrl+Shift for the terminal's own commands, since Ctrl
+// alone belongs to the shell (Ctrl+C, Ctrl+W, Ctrl+D...); Ctrl for the text
+// size and Settings, which shells don't use; Alt+arrows for panes;
+// Ctrl+Alt+number and Ctrl+Tab for tabs.
+#if defined(_WIN32)
+#define KEYS(mac, win) win
+#else
+#define KEYS(mac, win) mac
+#endif
+
 const std::vector<Action>& actions() {
     static const std::vector<Action> a = {
-        { "new_window",        "cmd+n",            "Open a new window." },
-        { "new_tab",           "cmd+t",            "Open a new tab." },
-        { "close_pane",        "cmd+w cmd+shift+w", "Close the pane -- and the tab, when it's the only pane." },
-        { "close_tab",         "opt+cmd+w",        "Close the tab (or window), with all its panes." },
-        { "settings",          "cmd+,",            "Open Settings." },
-        { "print",             "cmd+p",            "Print the terminal's text." },
-        { "cut",               "cmd+x",            "Cut the selection (where it's editable)." },
-        { "copy",              "cmd+c",            "Copy the selection." },
-        { "paste",             "cmd+v",            "Paste." },
-        { "select_all",        "cmd+a",            "Select everything." },
-        { "find",              "cmd+f",            "Show or hide the find bar." },
-        { "clear_screen",      "cmd+k",            "Clear the screen and scrollback." },
-        { "font_bigger",       "cmd+=",            "Make the text bigger in this window." },
-        { "font_smaller",      "cmd+-",            "Make the text smaller in this window." },
-        { "font_default",      "cmd+0",            "Return to the preset's font_size." },
-        { "previous_prompt",   "cmd+up",           "Scroll to the prompt above (needs shell integration)." },
-        { "next_prompt",       "cmd+down",         "Scroll to the prompt below." },
-        { "split_right",       "cmd+d",            "Split the pane, the new one on the right." },
-        { "split_down",        "cmd+shift+d",      "Split the pane, the new one below." },
-        { "select_pane_left",  "opt+cmd+left",     "Move to the pane on the left." },
-        { "select_pane_right", "opt+cmd+right",    "Move to the pane on the right." },
-        { "select_pane_up",    "opt+cmd+up",       "Move to the pane above." },
-        { "select_pane_down",  "opt+cmd+down",     "Move to the pane below." },
-        { "next_pane",         "cmd+]",            "Move to the next pane." },
-        { "previous_pane",     "cmd+[",            "Move to the previous pane." },
-        { "zoom_pane",         "cmd+shift+return", "Zoom the pane to fill the window, or back." },
-        { "broadcast_input",   "",                 "Type into every pane at once, or stop." },
-        { "select_tab_1",      "cmd+1",            "Show the first tab." },
-        { "select_tab_2",      "cmd+2",            "Show the second tab." },
-        { "select_tab_3",      "cmd+3",            "Show the third tab." },
-        { "select_tab_4",      "cmd+4",            "Show the fourth tab." },
-        { "select_tab_5",      "cmd+5",            "Show the fifth tab." },
-        { "select_tab_6",      "cmd+6",            "Show the sixth tab." },
-        { "select_tab_7",      "cmd+7",            "Show the seventh tab." },
-        { "select_tab_8",      "cmd+8",            "Show the eighth tab." },
-        { "select_last_tab",   "cmd+9",            "Show the last tab." },
+        { "new_window",        KEYS("cmd+n", "ctrl+shift+n"),            "Open a new window." },
+        { "new_tab",           KEYS("cmd+t", "ctrl+shift+t"),            "Open a new tab." },
+        { "close_pane",        KEYS("cmd+w cmd+shift+w", "ctrl+shift+w"), "Close the pane -- and the tab, when it's the only pane." },
+        { "close_tab",         KEYS("opt+cmd+w", "ctrl+alt+shift+w"),    "Close the tab (or window), with all its panes." },
+        { "settings",          KEYS("cmd+,", "ctrl+,"),                  "Open Settings." },
+        { "print",             KEYS("cmd+p", "ctrl+shift+p"),            "Print the terminal's text." },
+        { "cut",               KEYS("cmd+x", "ctrl+shift+x"),            "Cut the selection (where it's editable)." },
+        { "copy",              KEYS("cmd+c", "ctrl+shift+c"),            "Copy the selection." },
+        { "paste",             KEYS("cmd+v", "ctrl+shift+v"),            "Paste." },
+        { "select_all",        KEYS("cmd+a", "ctrl+shift+a"),            "Select everything." },
+        { "find",              KEYS("cmd+f", "ctrl+shift+f"),            "Show or hide the find bar." },
+        { "clear_screen",      KEYS("cmd+k", "ctrl+shift+k"),            "Clear the screen and scrollback." },
+        { "font_bigger",       KEYS("cmd+=", "ctrl+="),                  "Make the text bigger in this window." },
+        { "font_smaller",      KEYS("cmd+-", "ctrl+-"),                  "Make the text smaller in this window." },
+        { "font_default",      KEYS("cmd+0", "ctrl+0"),                  "Return to the preset's font_size." },
+        { "previous_prompt",   KEYS("cmd+up", "ctrl+shift+up"),          "Scroll to the prompt above (needs shell integration)." },
+        { "next_prompt",       KEYS("cmd+down", "ctrl+shift+down"),      "Scroll to the prompt below." },
+        { "split_right",       KEYS("cmd+d", "alt+shift+="),             "Split the pane, the new one on the right." },
+        { "split_down",        KEYS("cmd+shift+d", "alt+shift+-"),       "Split the pane, the new one below." },
+        { "select_pane_left",  KEYS("opt+cmd+left", "alt+left"),         "Move to the pane on the left." },
+        { "select_pane_right", KEYS("opt+cmd+right", "alt+right"),       "Move to the pane on the right." },
+        { "select_pane_up",    KEYS("opt+cmd+up", "alt+up"),             "Move to the pane above." },
+        { "select_pane_down",  KEYS("opt+cmd+down", "alt+down"),         "Move to the pane below." },
+        { "next_pane",         KEYS("cmd+]", "ctrl+shift+]"),            "Move to the next pane." },
+        { "previous_pane",     KEYS("cmd+[", "ctrl+shift+["),            "Move to the previous pane." },
+        { "zoom_pane",         KEYS("cmd+shift+return", "ctrl+shift+return"), "Zoom the pane to fill the window, or back." },
+        // macOS has its own, ctrl+cmd+f, from the system.
+        { "full_screen",       KEYS("", "f11"),                          "Fill the screen with the window, or go back." },
+        { "broadcast_input",   "",                                       "Type into every pane at once, or stop." },
+        // macOS's Window menu has these already, on ctrl+tab.
+        { "next_tab",          KEYS("", "ctrl+tab"),                     "Show the next tab." },
+        { "previous_tab",      KEYS("", "ctrl+shift+tab"),               "Show the previous tab." },
+        { "select_tab_1",      KEYS("cmd+1", "ctrl+alt+1"),              "Show the first tab." },
+        { "select_tab_2",      KEYS("cmd+2", "ctrl+alt+2"),              "Show the second tab." },
+        { "select_tab_3",      KEYS("cmd+3", "ctrl+alt+3"),              "Show the third tab." },
+        { "select_tab_4",      KEYS("cmd+4", "ctrl+alt+4"),              "Show the fourth tab." },
+        { "select_tab_5",      KEYS("cmd+5", "ctrl+alt+5"),              "Show the fifth tab." },
+        { "select_tab_6",      KEYS("cmd+6", "ctrl+alt+6"),              "Show the sixth tab." },
+        { "select_tab_7",      KEYS("cmd+7", "ctrl+alt+7"),              "Show the seventh tab." },
+        { "select_tab_8",      KEYS("cmd+8", "ctrl+alt+8"),              "Show the eighth tab." },
+        { "select_last_tab",   KEYS("cmd+9", "ctrl+alt+9"),              "Show the last tab." },
     };
     return a;
 }
+
+#undef KEYS
 
 std::vector<std::string> default_keys(const Action& a) {
     std::vector<std::string> keys;
@@ -193,7 +211,34 @@ std::string to_string(const Chord& c) {
     return s + c.key;
 }
 
+std::string label(const Chord& c) {
+    std::string s;
+    if (c.ctrl) s += "Ctrl+";
+    if (c.opt) s += "Alt+";
+    if (c.shift) s += "Shift+";
+    if (c.cmd) s += "Win+";
+    static const std::pair<const char*, const char*> kNames[] = {
+        { "return", "Enter" }, { "delete", "Backspace" }, { "forward_delete", "Del" },
+        { "escape", "Esc" }, { "page_up", "PgUp" }, { "page_down", "PgDn" },
+    };
+    for (const auto& [key, name] : kNames) {
+        if (c.key == key) return s + name;
+    }
+    std::string key = c.key;
+    if (!key.empty()) key[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(key[0])));
+    return s + key;
+}
+
 bool is_reserved(const Chord& c) {
+#if defined(_WIN32)
+    // The Windows key is Windows' own, and so are the Alt and Ctrl+Esc
+    // shortcuts every window gets.
+    if (c.cmd) return true;
+    if (c.opt && !c.ctrl && (c.key == "f4" || c.key == "tab" || c.key == "escape" || c.key == "space")) return true;
+    if (c.ctrl && !c.opt && c.key == "escape") return true;  // Start; with shift, Task Manager
+    if (c.ctrl && c.opt && c.key == "forward_delete") return true;
+    return false;
+#else
     if (c.cmd && c.ctrl && !c.opt && !c.shift && c.key == "f") return true;  // full screen
     if (!c.cmd || c.ctrl) return false;
     if (!c.opt && !c.shift && (c.key == "q" || c.key == "h" || c.key == "m" || c.key == "`" || c.key == "tab")) {
@@ -202,6 +247,7 @@ bool is_reserved(const Chord& c) {
     if (c.opt && !c.shift && (c.key == "h" || c.key == "escape")) return true;  // hide others, force quit
     if (c.shift && !c.opt && c.key == "`") return true;
     return false;
+#endif
 }
 
 std::vector<Binding> resolve(const std::vector<UserEntry>& user, std::vector<Problem>* problems) {
@@ -221,7 +267,11 @@ std::vector<Binding> resolve(const std::vector<UserEntry>& user, std::vector<Pro
             continue;
         }
         if (is_reserved(*c)) {
+#if defined(_WIN32)
+            report(e.line, "keybindings: " + to_string(*c) + " belongs to Windows and can't be changed; skipping it");
+#else
             report(e.line, "keybindings: " + to_string(*c) + " belongs to macOS and can't be changed; skipping it");
+#endif
             continue;
         }
         if (!e.has_text && e.action != "none" && !find_action(e.action)) {

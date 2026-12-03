@@ -1092,6 +1092,17 @@ void select_native_tab(SDL_Window* sdl_win, int index) {
     }
 }
 
+void select_adjacent_native_tab(SDL_Window* sdl_win, int delta) {
+    @autoreleasepool {
+        if (!sdl_win) return;
+        SDL_PropertiesID props = SDL_GetWindowProperties(sdl_win);
+        NSWindow* nswin = (__bridge NSWindow*)SDL_GetPointerProperty(props, "SDL.window.cocoa.window", NULL);
+        if (!nswin) return;
+        if (delta > 0) [nswin selectNextTab:nil];
+        else [nswin selectPreviousTab:nil];
+    }
+}
+
 bool is_native_fullscreen(SDL_Window* sdl_win) {
     @autoreleasepool {
         if (!sdl_win) return false;

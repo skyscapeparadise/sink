@@ -293,4 +293,261 @@ void draw(SDL_Renderer* r, FontManager& font, const Model& m, const Layout& l,
     }
 }
 
+// ---- the menu ------------------------------------------------------------------
+
+namespace {
+
+constexpr float kRowH = 26.0f;       // an item's height, points
+constexpr float kSepH = 9.0f;        // a separator's
+constexpr float kCardPad = 5.0f;     // inside the card, around the rows
+constexpr float kTextLeft = 28.0f;   // where labels start: room for a check
+constexpr float kShortcutGap = 36.0f;
+constexpr float kArrowRoom = 18.0f;  // a submenu's chevron
+constexpr float kMenuMinW = 220.0f;
+constexpr SDL_FColor kMenuCard  = { 0.05f, 0.06f, 0.08f, 1.0f };  // opaque: text behind showed through
+constexpr SDL_FColor kMenuEdge  = { 0.0f, 0.8f, 0.8f, 0.35f };
+constexpr SDL_FColor kMenuHover = { 0.0f, 0.8f, 0.8f, 0.20f };
+
+float text_width(SDL_Renderer* r, FontManager& font, const std::string& text) {
+    float w = 0.0f;
+    for (char32_t cp : decode(text)) w += advance_of(r, font, cp);
+    return w;
+}
+
+bool selectable(const MenuItem& item) { return !item.label.empty() && item.enabled; }
+
+// The rows of `items` from `top`, at `x` and `w` wide.
+std::vector<SDL_FRect> rows_of(const std::vector<MenuItem>& items, float x, float top, float w) {
+    std::vector<SDL_FRect> rows;
+    float y = top + kCardPad;
+    for (const MenuItem& item : items) {
+        const float h = item.label.empty() ? kSepH : kRowH;
+        rows.push_back({ x + kCardPad, y, w - 2 * kCardPad, h });
+        y += h;
+    }
+    return rows;
+}
+
+float height_of(const std::vector<MenuItem>& items) {
+    float h = 2 * kCardPad;
+    for (const MenuItem& item : items) h += item.label.empty() ? kSepH : kRowH;
+    return h;
+}
+
+float width_of(SDL_Renderer* r, FontManager& font, const std::vector<MenuItem>& items, float s) {
+    float w = kMenuMinW;
+    for (const MenuItem& item : items) {
+        if (item.label.empty()) continue;
+        float row = kTextLeft + text_width(r, font, item.label) / s + 16;
+        if (!item.shortcut.empty()) row += kShortcutGap + text_width(r, font, item.shortcut) / s;
+        if (!item.submenu.empty()) row += kArrowRoom;
+        w = std::max(w, row + 2 * kCardPad);
+    }
+    return std::ceil(w);
+}
+
+int row_at(const std::vector<SDL_FRect>& rows, float x, float y) {
+    for (size_t i = 0; i < rows.size(); ++i) {
+        if (contains(rows[i], x, y)) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+// The next selectable row from `from` in direction `step`, wrapping round;
+// `from` itself if there's none.
+int step_row(const std::vector<MenuItem>& items, int from, int step) {
+    const int n = static_cast<int>(items.size());
+    if (n == 0) return -1;
+    int i = from;
+    for (int k = 0; k < n; ++k) {
+        i = i < 0 ? (step > 0 ? 0 : n - 1) : ((i + step) % n + n) % n;
+        if (selectable(items[i])) return i;
+    }
+    return from;
+}
+
+void draw_card(SDL_Renderer* r, FontManager& font, const std::vector<MenuItem>& items, const SDL_FRect& box,
+               const std::vector<SDL_FRect>& rows, int hovered, int open_row, float s) {
+    const float t = std::max(1.0f, std::round(s));
+    fill_rounded(r, px(box, s), kMenuCard, 8 * s);
+    outline_rounded(r, px(box, s), kMenuEdge, 8 * s, t);
+    const float text_h = font.get_cell_height();
+    for (size_t i = 0; i < items.size() && i < rows.size(); ++i) {
+        const MenuItem& item = items[i];
+        const SDL_FRect row = rows[i];
+        if (item.label.empty()) {
+            fill_rect(r, { (row.x + 8) * s, (row.y + row.h / 2) * s - t / 2, (row.w - 16) * s, t }, kHairline);
+            continue;
+        }
+        const bool hot = static_cast<int>(i) == hovered || static_cast<int>(i) == open_row;
+        if (hot && item.enabled) fill_rounded(r, px(row, s), kMenuHover, 5 * s);
+        const float alpha = item.enabled ? 0.92f : 0.35f;
+        const float text_y = (row.y + row.h / 2) * s - text_h / 2;
+        if (item.checked) {
+            // A tick, drawn: Mona Sans has no check mark.
+            const float cx = (row.x + 13) * s, cy = (row.y + row.h / 2) * s;
+            const SDL_FColor c = { 0.0f, 0.85f, 0.85f, alpha };
+            line(r, cx - 4 * s, cy, cx - 1.5f * s, cy + 3 * s, 1.5f * t, c);
+            line(r, cx - 1.5f * s, cy + 3 * s, cx + 4 * s, cy - 3.5f * s, 1.5f * t, c);
+        }
+        draw_text(r, font, item.label, (row.x + kTextLeft - kCardPad) * s, text_y, (row.w - kTextLeft) * s,
+                  { 1, 1, 1, alpha });
+        if (!item.shortcut.empty()) {
+            const float w = text_width(r, font, item.shortcut);
+            draw_text(r, font, item.shortcut, (row.x + row.w - 10) * s - w, text_y, w + 1,
+                      { 1, 1, 1, alpha * 0.55f });
+        }
+        if (!item.submenu.empty()) {
+            const float cx = (row.x + row.w - 12) * s, cy = (row.y + row.h / 2) * s, a = 3.5f * s;
+            const SDL_FColor c = { 1, 1, 1, alpha * 0.8f };
+            line(r, cx - a / 2, cy - a, cx + a / 2, cy, t, c);
+            line(r, cx + a / 2, cy, cx - a / 2, cy + a, t, c);
+        }
+    }
+}
+
+} // namespace
+
+void open_menu(Menu& menu, std::vector<MenuItem> items, SDL_FPoint anchor) {
+    menu = Menu{};
+    menu.open = true;
+    menu.items = std::move(items);
+    menu.anchor = anchor;
+}
+
+void close_menu(Menu& menu) { menu = Menu{}; }
+
+void menu_layout(Menu& menu, SDL_Renderer* r, FontManager& font, float s, float window_w, float window_h) {
+    if (!menu.open) return;
+    const float w = width_of(r, font, menu.items, s);
+    const float h = height_of(menu.items);
+    float x = std::min(menu.anchor.x, window_w - w - 4);
+    float y = std::min(menu.anchor.y, window_h - h - 4);
+    menu.box = { std::max(4.0f, x), std::max(4.0f, y), w, h };
+    menu.rows = rows_of(menu.items, menu.box.x, menu.box.y, w);
+
+    menu.sub_rows.clear();
+    menu.sub_box = {};
+    if (menu.sub_open >= 0 && menu.sub_open < static_cast<int>(menu.items.size())) {
+        const std::vector<MenuItem>& sub = menu.items[menu.sub_open].submenu;
+        const float sw = width_of(r, font, sub, s), sh = height_of(sub);
+        const SDL_FRect row = menu.rows[menu.sub_open];
+        // To the right of the card, or its left when there's no room.
+        float sx = menu.box.x + menu.box.w - 4;
+        if (sx + sw > window_w - 4) sx = menu.box.x - sw + 4;
+        float sy = std::min(row.y - kCardPad, window_h - sh - 4);
+        menu.sub_box = { std::max(4.0f, sx), std::max(4.0f, sy), sw, sh };
+        menu.sub_rows = rows_of(sub, menu.sub_box.x, menu.sub_box.y, sw);
+    }
+}
+
+void draw_menu(SDL_Renderer* r, FontManager& font, const Menu& menu, float s) {
+    if (!menu.open) return;
+    draw_card(r, font, menu.items, menu.box, menu.rows, menu.hovered, menu.sub_open, s);
+    if (menu.sub_open >= 0 && !menu.sub_rows.empty()) {
+        draw_card(r, font, menu.items[menu.sub_open].submenu, menu.sub_box, menu.sub_rows, menu.sub_hovered, -1, s);
+    }
+}
+
+void menu_pointer(Menu& menu, float x, float y) {
+    if (!menu.open) return;
+    if (menu.sub_open >= 0 && contains(menu.sub_box, x, y)) {
+        const int i = row_at(menu.sub_rows, x, y);
+        const auto& sub = menu.items[menu.sub_open].submenu;
+        menu.sub_hovered = i >= 0 && selectable(sub[i]) ? i : -1;
+        menu.hovered = menu.sub_open;
+        return;
+    }
+    if (!contains(menu.box, x, y)) {
+        // Off the cards, the open submenu stays, so the pointer can cross
+        // a corner on its way to it.
+        if (menu.sub_open < 0) menu.hovered = -1;
+        return;
+    }
+    const int i = row_at(menu.rows, x, y);
+    menu.hovered = i >= 0 && selectable(menu.items[i]) ? i : -1;
+    if (menu.hovered >= 0 && !menu.items[menu.hovered].submenu.empty()) {
+        if (menu.sub_open != menu.hovered) {
+            menu.sub_open = menu.hovered;
+            menu.sub_hovered = -1;
+        }
+    } else if (menu.hovered >= 0) {
+        menu.sub_open = -1;
+        menu.sub_hovered = -1;
+    }
+}
+
+std::string menu_click(Menu& menu, float x, float y) {
+    if (!menu.open) return {};
+    if (menu.sub_open >= 0 && contains(menu.sub_box, x, y)) {
+        const int i = row_at(menu.sub_rows, x, y);
+        const auto& sub = menu.items[menu.sub_open].submenu;
+        if (i < 0 || !selectable(sub[i])) return {};
+        std::string action = sub[i].action;
+        close_menu(menu);
+        return action;
+    }
+    if (!contains(menu.box, x, y)) {
+        close_menu(menu);
+        return {};
+    }
+    const int i = row_at(menu.rows, x, y);
+    if (i < 0 || !selectable(menu.items[i])) return {};
+    if (!menu.items[i].submenu.empty()) {
+        menu.sub_open = i;
+        menu.hovered = i;
+        return {};
+    }
+    std::string action = menu.items[i].action;
+    close_menu(menu);
+    return action;
+}
+
+std::string menu_key(Menu& menu, SDL_Keycode key) {
+    if (!menu.open) return {};
+    const bool in_sub = menu.sub_open >= 0 && menu.sub_hovered >= 0;
+    switch (key) {
+    case SDLK_ESCAPE:
+        if (in_sub) { menu.sub_hovered = -1; menu.sub_open = -1; }
+        else close_menu(menu);
+        return {};
+    case SDLK_DOWN:
+    case SDLK_UP: {
+        const int step = key == SDLK_DOWN ? 1 : -1;
+        if (in_sub) {
+            menu.sub_hovered = step_row(menu.items[menu.sub_open].submenu, menu.sub_hovered, step);
+        } else {
+            menu.hovered = step_row(menu.items, menu.hovered, step);
+            menu.sub_open = -1;
+        }
+        return {};
+    }
+    case SDLK_RIGHT:
+        if (!in_sub && menu.hovered >= 0 && !menu.items[menu.hovered].submenu.empty()) {
+            menu.sub_open = menu.hovered;
+            menu.sub_hovered = step_row(menu.items[menu.hovered].submenu, -1, 1);
+        }
+        return {};
+    case SDLK_LEFT:
+        if (in_sub) { menu.sub_hovered = -1; menu.sub_open = -1; }
+        return {};
+    case SDLK_RETURN:
+    case SDLK_KP_ENTER:
+    case SDLK_SPACE: {
+        if (in_sub) {
+            std::string action = menu.items[menu.sub_open].submenu[menu.sub_hovered].action;
+            close_menu(menu);
+            return action;
+        }
+        if (menu.hovered < 0 || !selectable(menu.items[menu.hovered])) return {};
+        if (!menu.items[menu.hovered].submenu.empty()) return menu_key(menu, SDLK_RIGHT);
+        std::string action = menu.items[menu.hovered].action;
+        close_menu(menu);
+        return action;
+    }
+    default:
+        return {};
+    }
+}
+
 } // namespace title_bar

@@ -254,7 +254,7 @@ every shortcut is an action you can move, free up, or swap for a key that types 
 "⌥⌘←" = "previous_pane"               # keys can be written the way menus show them
 ```
 
-moving an action frees its old key, since a menu can only show one shortcut (bind the old key too to keep both). the menus always show what the keys really do. `sink --show-config --default` lists every action with its default key. macOS keeps a few for itself (⌘Q, ⌘H, ⌘M, ⌘\`), so those can't be changed.
+moving an action frees its old key, since a menu can only show one shortcut (bind the old key too to keep both). the menus always show what the keys really do. `sink --show-config --default` lists every action with its default key. macOS keeps a few for itself (⌘Q, ⌘H, ⌘M, ⌘\`), so those can't be changed. on windows the defaults follow windows terminal: ctrl+shift for sink's own commands (ctrl+shift+t, ctrl+shift+c, ctrl+shift+v) so ctrl alone stays the shell's, ctrl+tab and ctrl+alt+1–9 for tabs, alt+arrows for panes, f11 for full screen. there the windows key, alt+f4 and alt+tab belong to windows.
 
 you can split your config across files. `include` reads other files first, as a base that the next one, and finally `sink.toml`, override setting by setting. handy for themes you share between machines, or keeping one machine's tweaks out of a dotfiles repo:
 
