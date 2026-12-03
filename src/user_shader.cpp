@@ -8,6 +8,7 @@
 #include <glslang/Public/ResourceLimits.h>
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/SPIRV/GlslangToSpv.h>
+#include <spirv_hlsl.hpp>
 #include <spirv_msl.hpp>
 
 namespace user_shader {
@@ -63,8 +64,9 @@ void main() {
     col = clamp(hue * col, 0.0, 1.0) * sink_exposure;
     if (sink_linear > 0.5) col = pow(col, vec3(2.2));
     // Times the white texture SDL draws with, so the sampler it binds is
-    // one the shader has.
-    sink_out = vec4(col, 1.0) * texture(sink_white, sink_vertex_uv).a;
+    // one the shader has, and SDL's vertex color (opaque white), so
+    // Direct3D finds both of the vertex shader's outputs read.
+    sink_out = vec4(col, 1.0) * texture(sink_white, sink_vertex_uv).a * sink_vertex_color.a;
 }
 )";
 
@@ -135,54 +137,95 @@ Compiled compile(const std::string& source, const std::string& name) {
         return out;
     }
 
+    const std::string full = std::string(kPrelude) + "#line 1\n" + body_of(source) + "\n" + kEpilogue;
+    out.ok = glsl_to_spirv(full, name, &out.spirv, &out.error);
+    return out;
+}
+
+bool glsl_to_spirv(const std::string& glsl, const std::string& name, std::vector<uint32_t>* spirv,
+                   std::string* error) {
     std::call_once(g_init_once, [] { glslang::InitializeProcess(); });
     std::lock_guard<std::mutex> lock(g_compile_mutex);
 
-    const std::string full = std::string(kPrelude) + "#line 1\n" + body_of(source) + "\n" + kEpilogue;
-    const char* strings[1] = { full.c_str() };
+    const char* strings[1] = { glsl.c_str() };
     glslang::TShader shader(EShLangFragment);
     shader.setStrings(strings, 1);
     shader.setEnvInput(glslang::EShSourceGlsl, EShLangFragment, glslang::EShClientVulkan, 100);
     shader.setEnvClient(glslang::EShClientVulkan, glslang::EShTargetVulkan_1_0);
     shader.setEnvTarget(glslang::EShTargetSpv, glslang::EShTargetSpv_1_0);
     if (!shader.parse(GetDefaultResources(), 100, false, EShMsgDefault)) {
-        out.error = name + ": " + first_error(shader.getInfoLog());
-        return out;
+        *error = name + ": " + first_error(shader.getInfoLog());
+        return false;
     }
     glslang::TProgram program;
     program.addShader(&shader);
     if (!program.link(EShMsgDefault)) {
-        out.error = name + ": " + first_error(program.getInfoLog());
-        return out;
+        *error = name + ": " + first_error(program.getInfoLog());
+        return false;
     }
-    std::vector<unsigned int> spirv;
-    glslang::GlslangToSpv(*program.getIntermediate(EShLangFragment), spirv);
-    if (spirv.empty()) {
-        out.error = name + ": the compiler produced nothing";
-        return out;
+    spirv->clear();
+    glslang::GlslangToSpv(*program.getIntermediate(EShLangFragment), *spirv);
+    if (spirv->empty()) {
+        *error = name + ": the compiler produced nothing";
+        return false;
     }
+    return true;
+}
 
+namespace {
+
+// Variables declared without a value start at zero, as they do in a
+// browser -- Shadertoy shaders count on it (`float i, d, z;` then `++i` in a
+// loop), and on the GPU they'd start as whatever was there.
+template <typename Compiler> void zero_initialize(Compiler& compiler) {
+    spirv_cross::CompilerGLSL::Options common = compiler.get_common_options();
+    common.force_zero_initialized_variables = true;
+    compiler.set_common_options(common);
+}
+
+} // namespace
+
+std::string spirv_to_msl(const std::vector<uint32_t>& spirv, std::string* error) {
     try {
-        spirv_cross::CompilerMSL msl(std::move(spirv));
+        spirv_cross::CompilerMSL msl(spirv);
         spirv_cross::CompilerMSL::Options opts;
         opts.platform = spirv_cross::CompilerMSL::Options::macOS;
         // Without this SPIRV-Cross numbers Metal resources in order of first
         // use and ignores the bindings above.
         opts.enable_decoration_binding = true;
         msl.set_msl_options(opts);
-        // Variables declared without a value start at zero, as they do in a
-        // browser -- Shadertoy shaders count on it (`float i, d, z;` then
-        // `++i` in a loop), and in Metal they'd start as whatever was there.
-        spirv_cross::CompilerGLSL::Options common = msl.get_common_options();
-        common.force_zero_initialized_variables = true;
-        msl.set_common_options(common);
-        out.msl = msl.compile();
-        out.ok = !out.msl.empty();
-        if (!out.ok) out.error = name + ": the compiler produced nothing";
+        zero_initialize(msl);
+        std::string out = msl.compile();
+        if (out.empty()) *error = "the compiler produced nothing";
+        return out;
     } catch (const std::exception& e) {
-        out.error = name + ": " + e.what();
+        *error = e.what();
+        return {};
     }
-    return out;
+}
+
+std::string spirv_to_hlsl(const std::vector<uint32_t>& spirv, std::string* error) {
+    try {
+        spirv_cross::CompilerHLSL hlsl(spirv);
+        spirv_cross::CompilerHLSL::Options opts;
+        // Shader model 6.0, as SDL's own shaders are. Its register spaces are
+        // how SDL's Direct3D 12 backend tells resources apart: samplers in
+        // space2, uniforms in space3, as the sets in the GLSL say.
+        opts.shader_model = 60;
+        hlsl.set_hlsl_options(opts);
+        // The inputs come out named TEXCOORD0 and TEXCOORD1 after their
+        // locations, which is what SDL's vertex shader calls its outputs: its
+        // Direct3D shaders went through SPIRV-Cross too. Direct3D also wants
+        // them in the same registers, so a shader has to read both, or the
+        // one it does read moves up into the other's place.
+        zero_initialize(hlsl);
+        std::string out = hlsl.compile();
+        if (out.empty()) *error = "the compiler produced nothing";
+        return out;
+    } catch (const std::exception& e) {
+        *error = e.what();
+        return {};
+    }
 }
 
 } // namespace user_shader

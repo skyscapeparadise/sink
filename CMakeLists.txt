@@ -266,6 +266,16 @@ endif()
 # libraries linked directly and so misses FreeType and HarfBuzz behind SDL3_ttf.
 if(WIN32)
     file(GLOB SINK_RUNTIME_DLLS "${CMAKE_CURRENT_SOURCE_DIR}/vendor/*/bin/*.dll")
+    # And Microsoft's shader compiler from the Windows SDK (dxcompiler.dll,
+    # with dxil.dll, which signs what it makes; both redistributable):
+    # gpu_shader.cpp compiles shaders to DXIL with it as sink runs.
+    set(SINK_SDK_BIN "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64")
+    foreach(dll dxcompiler dxil)
+        if(NOT EXISTS "${SINK_SDK_BIN}/${dll}.dll")
+            message(FATAL_ERROR "${dll}.dll isn't in the Windows SDK at ${SINK_SDK_BIN}")
+        endif()
+        list(APPEND SINK_RUNTIME_DLLS "${SINK_SDK_BIN}/${dll}.dll")
+    endforeach()
 endif()
 function(sink_copy_runtime_dlls target)
     if(WIN32 AND SINK_RUNTIME_DLLS)
@@ -334,6 +344,7 @@ set(SOURCES
     src/crt_shader.cpp
     src/background_shader.cpp
     src/shader_background.cpp
+    src/gpu_shader.cpp
     src/sinkview.cpp
     src/picture.cpp
 )
@@ -671,6 +682,7 @@ add_executable(render_bench
     src/crt_shader.cpp
     src/background_shader.cpp
     src/shader_background.cpp
+    src/gpu_shader.cpp
     src/video_engine.cpp
 )
 target_include_directories(render_bench PRIVATE src)

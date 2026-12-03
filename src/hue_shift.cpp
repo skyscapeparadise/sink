@@ -1,8 +1,74 @@
 #include "hue_shift.hpp"
+#include "gpu_shader.hpp"
 #include <iostream>
 #include <cstring>
+#include <string>
 
 namespace {
+
+#if !defined(__APPLE__)
+// The shader below, once for every backend (gpu_shader.cpp); see
+// background_shader.cpp for why macOS keeps the hand-written Metal for now.
+const char* kHueShiftGLSL = R"GLSL(#version 450
+layout(location = 0) in vec4 v_color;
+layout(location = 1) in vec2 v_uv;
+layout(location = 0) out vec4 o_color;
+layout(set = 2, binding = 0) uniform sampler2D u_texture;
+layout(set = 3, binding = 0) uniform HueUniforms {
+    float hue_degrees;
+    float ntsc_enabled;
+    float linear_mode;
+} u;
+
+vec3 toStylizeSpace(vec3 c, float linear_mode) {
+    return mix(c, pow(max(c, 0.0), vec3(1.0 / 2.2)), linear_mode);
+}
+vec3 fromStylizeSpace(vec3 c, float linear_mode) {
+    return mix(c, pow(max(c, 0.0), vec3(2.2)), linear_mode);
+}
+
+void main() {
+    vec2 uv = v_uv;
+    vec4 c = texture(u_texture, uv) * v_color;
+    vec3 base = toStylizeSpace(c.rgb, u.linear_mode);
+
+    if (u.ntsc_enabled > 0.5) {
+        // Composite-NTSC chroma bleed: colour blurred sideways, brightness
+        // kept from the sharp centre sample.
+        vec2 texel = 1.0 / vec2(textureSize(u_texture, 0));
+        vec3 lumaWeights = vec3(0.299, 0.587, 0.114);
+        float centerY = dot(base, lumaWeights);
+
+        const int HALF = 4;
+        vec3 chromaSum = vec3(0.0);
+        float weightSum = 0.0;
+        for (int i = -HALF; i <= HALF; i++) {
+            float w = 1.0 - abs(float(i)) / float(HALF + 1);
+            vec2 sampleUv = uv + vec2(texel.x * float(i) * 1.6, 0.0);
+            vec3 s = toStylizeSpace(texture(u_texture, sampleUv).rgb, u.linear_mode);
+            float sY = dot(s, lumaWeights);
+            chromaSum += (s - sY) * w;
+            weightSum += w;
+        }
+        vec3 chroma = chromaSum / weightSum;
+        vec3 ntscColor = vec3(centerY) + chroma * 1.3;
+        float ntscLuma = dot(ntscColor, lumaWeights);
+        base = mix(ntscColor, vec3(ntscLuma), 0.08);
+    }
+
+    float angle = u.hue_degrees * 0.0174532925;
+    float cosA = cos(angle);
+    float sinA = sin(angle);
+    mat3 m = mat3(
+        vec3(0.213 + cosA*0.787 - sinA*0.213, 0.213 - cosA*0.213 + sinA*0.143, 0.213 - cosA*0.213 - sinA*0.787),
+        vec3(0.715 - cosA*0.715 - sinA*0.715, 0.715 + cosA*0.285 + sinA*0.140, 0.715 - cosA*0.715 + sinA*0.715),
+        vec3(0.072 - cosA*0.072 + sinA*0.928, 0.072 - cosA*0.072 - sinA*0.283, 0.072 + cosA*0.928 + sinA*0.072));
+
+    vec3 rotated = clamp(m * base, 0.0, 1.0);
+    o_color = vec4(fromStylizeSpace(rotated, u.linear_mode), c.a);
+}
+)GLSL";
+#else
 
 // Matches the shader ABI SDL's 2D GPU renderer expects for a custom
 // fragment shader plugged in via SDL_GPURenderState: the built-in vertex
@@ -111,6 +177,7 @@ fragment main0_out main0(main0_in in [[stage_in]],
     return out;
 }
 )MSL";
+#endif
 
 } // namespace
 
@@ -130,6 +197,15 @@ bool HueShiftEffect::init(SDL_Renderer* renderer, bool linear_colorspace) {
         return false;
     }
 
+#if !defined(__APPLE__)
+    std::string error;
+    shader_ = gpu_shader::create_fragment_from_glsl(device_, kHueShiftGLSL, "hue shift", 1, 1, &error);
+    if (!shader_) {
+        std::cerr << "Hue shift: " << error << " -- background hue shift disabled" << std::endl;
+        device_ = nullptr;
+        return false;
+    }
+#else
     SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(device_);
     if (!(formats & SDL_GPU_SHADERFORMAT_MSL)) {
         std::cerr << "Hue shift: MSL shaders not supported by this GPU device -- background hue shift disabled" << std::endl;
@@ -153,6 +229,7 @@ bool HueShiftEffect::init(SDL_Renderer* renderer, bool linear_colorspace) {
         device_ = nullptr;
         return false;
     }
+#endif
 
     SDL_GPURenderStateCreateInfo state_info;
     SDL_zero(state_info);

@@ -97,6 +97,18 @@ Done:
 - [x] Settings at the right size, with its logos and a dark title bar.
 - [x] The icon (`windows/sink.ico`, from the 1024px Icon Composer export by
       `tools/make_windows_icon.ps1`) and version information in `sink.exe`.
+- [x] **Shaders** (`gpu_shader.cpp`): the gradient and gel backgrounds, the
+      CRT effect and hue shift are written once, in GLSL, and so are shader
+      backgrounds. glslang makes SPIR-V of them, which Vulkan takes as it is;
+      for Direct3D 12 (what SDL picks on Windows) SPIRV-Cross makes HLSL and
+      Microsoft's compiler makes DXIL of that, as sink runs.
+      `dxcompiler.dll` and `dxil.dll` come from the Windows SDK and are copied
+      beside `sink.exe`; both are redistributable. Two things Direct3D is
+      strict about: it has to be DXIL, not the older DXBC, as SDL's own
+      shaders are (a mixed pipeline fails to build, and nothing draws), and a
+      shader has to read both of SDL's vertex outputs, or the registers don't
+      line up. macOS still uses the hand-written Metal for sink's own shaders
+      until the translated ones have been timed against them there.
 
 Next, roughly in order:
 
@@ -104,9 +116,12 @@ Next, roughly in order:
    now), in sink's style; Ctrl shortcuts in place of Cmd; switching tabs
    from the keyboard, reordering by dragging, middle-click to close; the
    taskbar badge (ITaskbarList3); printing.
-2. **Shaders:** a single source for the background, CRT, hue shift and shader
-   backgrounds, built for D3D12/Vulkan as well as Metal; user shaders through
-   SPIRV-Cross's HLSL backend, which is already built.
+2. **Backdrops:** the clear and frosted glass backgrounds, and Mica behind
+   the title bar on Windows 11. These need a see-through window, which SDL's
+   Direct3D 12 swapchain (`CreateSwapChainForHwnd`) can't give: it takes a
+   swapchain made for DirectComposition, with premultiplied alpha, in SDL
+   (a patch, like the one sink already carries). Then the blur behind it
+   from DWM: acrylic on Windows 10, the system backdrop on 11.
 3. **Fonts:** DirectWrite in place of CoreText (`system_fonts.cpp`), for
    lookup by name and fallback.
 4. **Video:** zero-copy D3D11 frames to the GPU (they go through the CPU
@@ -115,14 +130,15 @@ Next, roughly in order:
    cmd (PROMPT with escapes), Git Bash (the existing bash script, paths as
    `C:/...`), WSL (WSLENV to carry the variables in, `/mnt/c` paths, OSC 7
    paths that are Linux paths).
-6. **Backdrops:** frosted/clear desktop backgrounds through DWM, and Mica
-   behind the title bar on Windows 11.
-7. **sinkview:** a small console-subsystem `sinkview.exe` beside a GUI
+6. **sinkview:** a small console-subsystem `sinkview.exe` beside a GUI
    `sink.exe` (a GUI program can't write to the console it's started from).
-8. **Packaging and updates:** installer (MSIX or Inno Setup), code signing,
+7. **Packaging and updates:** installer (MSIX or Inno Setup), code signing,
    an update path in place of Sparkle.
-9. **CI:** a `windows-latest` job beside the macOS one.
-10. **Port `prompt_editing_e2e`** onto PTYBridge with a PowerShell variant.
+8. **CI:** a `windows-latest` job beside the macOS one.
+9. **Port `prompt_editing_e2e`** onto PTYBridge with a PowerShell variant.
+10. **macOS on the shared shaders:** time SPIRV-Cross's Metal against the
+    hand-written shaders on a Mac, and drop the hand-written ones if it keeps
+    up.
 
 ## Open problems
 

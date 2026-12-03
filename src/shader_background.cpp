@@ -1,5 +1,6 @@
 #include "shader_background.hpp"
 
+#include "gpu_shader.hpp"
 #include "user_shader.hpp"
 
 #include <sys/stat.h>
@@ -55,16 +56,19 @@ bool ShaderBackground::load(SDL_Renderer* renderer, const std::string& path, boo
     linear_colorspace_ = linear_colorspace;
     mtime_ns_ = mtime_of(path);
     last_check_ms_ = SDL_GetTicks();
-    const std::string name = path.substr(path.rfind('/') == std::string::npos ? 0 : path.rfind('/') + 1);
+    const std::string name = path.substr(path.find_last_of("/\\") == std::string::npos ? 0 : path.find_last_of("/\\") + 1);
 
     device_ = SDL_GetGPURendererDevice(renderer);
-    if (!device_ || !(SDL_GetGPUShaderFormats(device_) & SDL_GPU_SHADERFORMAT_MSL)) {
+    if (!device_) {
         error_ = "shader backgrounds need the GPU renderer";
-        device_ = nullptr;
         return false;
     }
 
+#if defined(_WIN32)
+    std::ifstream in(win::widen(path), std::ios::binary);  // a UTF-8 path, not the ANSI code page's
+#else
     std::ifstream in(path, std::ios::binary);
+#endif
     if (!in) {
         error_ = "can't read " + name;
         return false;
@@ -77,18 +81,10 @@ bool ShaderBackground::load(SDL_Renderer* renderer, const std::string& path, boo
         return false;
     }
 
-    SDL_GPUShaderCreateInfo info;
-    SDL_zero(info);
-    info.format = SDL_GPU_SHADERFORMAT_MSL;
-    info.code = reinterpret_cast<const Uint8*>(c.msl.c_str());
-    info.code_size = c.msl.size();
-    info.entrypoint = "main0";
-    info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-    info.num_samplers = 1;
-    info.num_uniform_buffers = 1;
-    shader_ = SDL_CreateGPUShader(device_, &info);
+    std::string error;
+    shader_ = gpu_shader::create_fragment(device_, c.spirv, 1, 1, &error);
     if (!shader_) {
-        error_ = name + ": Metal didn't accept it: " + SDL_GetError();
+        error_ = name + ": the GPU didn't accept it: " + error;
         return false;
     }
     SDL_GPURenderStateCreateInfo state_info;

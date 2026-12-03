@@ -1,8 +1,92 @@
 #include "crt_shader.hpp"
+#include "gpu_shader.hpp"
 #include <iostream>
 #include <cstring>
+#include <string>
 
 namespace {
+
+#if !defined(__APPLE__)
+// The Metal shader below, once for every backend (gpu_shader.cpp); see
+// background_shader.cpp for why macOS keeps the hand-written one for now.
+// The comments on the Metal one hold for this.
+const char* kCrtGLSL = R"GLSL(#version 450
+layout(location = 0) in vec4 v_color;
+layout(location = 1) in vec2 v_uv;
+layout(location = 0) out vec4 o_color;
+layout(set = 2, binding = 0) uniform sampler2D u_texture;
+layout(set = 3, binding = 0) uniform CRTUniforms {
+    vec2 resolution;    // the window, in pixels
+    float linear_mode;  // 1 with hdr console's linear target
+    float scale;        // pixels per point
+} u;
+
+vec3 toStylizeSpace(vec3 c, float linear_mode) {
+    return mix(c, pow(max(c, 0.0), vec3(1.0 / 2.2)), linear_mode);
+}
+vec3 fromStylizeSpace(vec3 c, float linear_mode) {
+    return mix(c, pow(max(c, 0.0), vec3(2.2)), linear_mode);
+}
+
+const float kScanlinePitch = 3.0;  // points from one scanline to the next
+const float kCurvature = 0.04;     // how much the glass bulges
+
+void main() {
+    vec2 texel = 1.0 / u.resolution;
+    float scale = max(u.scale, 1.0);
+
+    vec2 cc = v_uv - 0.5;
+    float bulge = (1.0 + kCurvature * dot(cc, cc)) / (1.0 + kCurvature * 0.25);
+    vec2 uv = 1.0 - abs(1.0 - abs(0.5 + cc * bulge));
+
+    float spread = 0.6 * scale * (cc.x * 2.0);
+    vec4 mid = texture(u_texture, uv) * v_color;
+    float red = texture(u_texture, uv + vec2(spread, 0.0) * texel).r;
+    float blue = texture(u_texture, uv - vec2(spread, 0.0) * texel).b;
+    vec4 rawBase = vec4(red, mid.g, blue, mid.a);
+    vec4 base = vec4(toStylizeSpace(rawBase.rgb, u.linear_mode), rawBase.a);
+
+    vec3 glow = vec3(0.0);
+    const int TAPS = 12;
+    for (int i = 0; i < TAPS; i++) {
+        float angle = (float(i) / float(TAPS)) * 6.28318530718;
+        float radius = (1.5 + 2.0 * fract(float(i) * 0.61803399)) * scale;
+        vec2 offset = vec2(cos(angle), sin(angle)) * texel * radius;
+        vec3 s = toStylizeSpace(texture(u_texture, uv + offset).rgb, u.linear_mode);
+        float lum = dot(clamp(s, 0.0, 1.0), vec3(0.299, 0.587, 0.114));
+        glow += clamp(s, 0.0, 1.0) * smoothstep(0.5, 1.0, lum);
+    }
+    glow /= float(TAPS);
+
+    vec3 color = base.rgb;
+    float lum = clamp(dot(color, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
+    vec2 pt = uv * u.resolution / scale;
+
+    float beam = sin(pt.y * (6.28318530718 / kScanlinePitch)) * 0.5 + 0.5;
+    float depth = mix(0.55, 0.30, lum);
+    float scan = mix(1.0 - depth, 1.0, pow(beam, 0.6));
+    color *= scan;
+
+    // (Not grille[stripe] = 1.14: Direct3D's compiler can't write to a
+    // component picked while the shader runs.)
+    int stripe = int(mod(floor(pt.x), 3.0));
+    vec3 grille = mix(vec3(0.86), vec3(1.14), vec3(equal(ivec3(stripe), ivec3(0, 1, 2))));
+    color *= grille;
+
+    color *= 1.18;
+
+    float warmthAmount = dot(color, vec3(0.299, 0.587, 0.114));
+    color += vec3(0.036, 0.020, -0.016) * warmthAmount;
+    float vignette = 1.0 - dot(cc, cc) * 0.38;
+    color *= vignette;
+
+    color += glow * 0.8;
+
+    float through = (1.0 - base.a) * scan * vignette;
+    o_color = vec4(fromStylizeSpace(clamp(color, 0.0, 1.0), u.linear_mode), 1.0 - through);
+}
+)GLSL";
+#else
 
 // Same shader ABI as hue_shift.cpp's shader -- see the comment there for
 // why the bindings/entry-point name are fixed the way they are.
@@ -154,6 +238,7 @@ fragment main0_out main0(main0_in in [[stage_in]],
     return out;
 }
 )MSL";
+#endif
 
 } // namespace
 
@@ -173,6 +258,15 @@ bool CrtShaderEffect::init(SDL_Renderer* renderer, bool linear_colorspace) {
         return false;
     }
 
+#if !defined(__APPLE__)
+    std::string error;
+    shader_ = gpu_shader::create_fragment_from_glsl(device_, kCrtGLSL, "crt", 1, 1, &error);
+    if (!shader_) {
+        std::cerr << "CRT shader: " << error << " -- falling back to the plain overlay" << std::endl;
+        device_ = nullptr;
+        return false;
+    }
+#else
     SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(device_);
     if (!(formats & SDL_GPU_SHADERFORMAT_MSL)) {
         std::cerr << "CRT shader: MSL shaders not supported by this GPU device -- falling back to the plain overlay" << std::endl;
@@ -196,6 +290,7 @@ bool CrtShaderEffect::init(SDL_Renderer* renderer, bool linear_colorspace) {
         device_ = nullptr;
         return false;
     }
+#endif
 
     SDL_GPURenderStateCreateInfo state_info;
     SDL_zero(state_info);
@@ -292,7 +387,12 @@ void CrtShaderEffect::end_scene(SDL_Renderer* renderer) {
     SDL_SetRenderTarget(renderer, saved_target_);
 
     SDL_Window* window = SDL_GetRenderWindow(renderer);
+#if defined(_WIN32)
+    // Pixels per point: Windows' scale, as main.cpp's window_pixel_density().
+    const float density = window ? SDL_GetWindowDisplayScale(window) : 1.0f;
+#else
     const float density = window ? SDL_GetWindowPixelDensity(window) : 1.0f;
+#endif
     struct { float w, h, linear_mode, scale; } uniforms = {
         static_cast<float>(intermediate_w_),
         static_cast<float>(intermediate_h_),
