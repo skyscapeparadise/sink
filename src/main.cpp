@@ -38,6 +38,7 @@
 #include "macos_menu.h"
 #endif
 #if defined(_WIN32)
+#include <windows.h>  // AttachConsole, for the command-line options
 #include "win_frame.hpp"
 #include "title_bar.hpp"
 static void render_title_bar(AppState* state, TerminalWindow* tw);
@@ -444,7 +445,7 @@ static void load_image_background(TerminalWindow* tw, const std::string& path) {
     picture::Pixels px;
     picture::Source src = picture::Source::from_file(path);
     if (!src.ok()) {
-        tw->image_error = name + " isn't a picture macOS can open";
+        tw->image_error = name + " isn't a picture this computer can open";
         return;
     }
     if (!src.decode(8192, px)) {
@@ -1079,6 +1080,8 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
     if (!tw->fpane().pty.spawn(cols, rows, inherit_cwd, cell_px_w, cell_px_h)) {
         std::cerr << "Failed to initialize PTY shell context" << std::endl;
     }
+    // Titled after the shell until it titles itself (Windows; see program_name).
+    if (!tw->fpane().pty.program_name().empty()) tw->shell_title = tw->fpane().pty.program_name();
 
     SDL_StartTextInput(tw->window);
 
@@ -1873,6 +1876,23 @@ static std::optional<config::Config> read_config_for_command_line(const std::str
 // instead of starting, nullopt to start normally.
 static std::optional<int> run_command_line(int argc, char* argv[]) {
     std::vector<std::string> args(argv + 1, argv + argc);
+#if defined(_WIN32)
+    // sink.exe is a GUI program, which Windows starts with no console: its
+    // options write to the one they were run from, unless their output is
+    // already going somewhere (a file, a pipe), which a GUI program
+    // inherits as any other does.
+    if (!args.empty() && args[0].size() > 1 && args[0][0] == '-') {
+        const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if ((out == nullptr || out == INVALID_HANDLE_VALUE) && AttachConsole(ATTACH_PARENT_PROCESS)) {
+            FILE* f = nullptr;
+            freopen_s(&f, "CONOUT$", "w", stdout);
+            freopen_s(&f, "CONOUT$", "w", stderr);
+            std::cout.clear();
+            std::cerr.clear();
+            std::printf("\n");  // the console's prompt is already on this line
+        }
+    }
+#endif
     // sinkview (sinkview.hpp): everything after --view is its own.
     if (!args.empty() && args[0] == "--view") {
         return sinkview::run(std::vector<std::string>(args.begin() + 1, args.end()));
@@ -3821,7 +3841,10 @@ static bool drain_pane_output(TerminalWindow* tw, Pane* pane_ptr, size_t max_byt
         // a legitimate, common case
         if (g->has_pending_clipboard_text()) clipboard = g->take_clipboard_text();
     }
-    if (has_title) tw->shell_title = title.empty() ? "sink" : title;
+    if (has_title) {
+        const std::string& program = pane.pty.program_name();
+        tw->shell_title = !title.empty() ? title : !program.empty() ? program : "sink";
+    }
     if (!clipboard.empty()) SDL_SetClipboardText(clipboard.c_str());
     return true;
 }

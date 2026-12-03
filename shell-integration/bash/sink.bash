@@ -44,9 +44,18 @@ builtin unset SINK_BASH_INTEGRATION _sink_loader _sink_i
 _sink_mark_a='\[\e]133;A\a\]'
 _sink_mark_b='\[\e]133;B\a\]'
 
-# file://host/path, with the path percent-encoded byte by byte.
+# file://host/path, with the path percent-encoded byte by byte. Inside WSL,
+# sink runs on Windows, so the path is one Windows can open: /mnt/c/... is
+# C:/..., and the distro's own files are \\wsl.localhost\<distro>\...
 _sink_report_cwd() {
-    local LC_ALL=C path="$PWD" encoded='' c i
+    local LC_ALL=C path="$PWD" host="$HOSTNAME" encoded='' c i
+    if [[ -n ${WSL_DISTRO_NAME-} ]]; then
+        if [[ $path == /mnt/[a-zA-Z] || $path == /mnt/[a-zA-Z]/* ]]; then
+            c=${path:6}; host='' path="/${path:5:1}:${c:-/}"
+        else
+            host='wsl.localhost' path="/$WSL_DISTRO_NAME$path"
+        fi
+    fi
     for (( i = 0; i < ${#path}; i++ )); do
         c=${path:i:1}
         case $c in
@@ -54,7 +63,7 @@ _sink_report_cwd() {
             *) builtin printf -v c '%%%02X' "'$c"; encoded+=$c ;;
         esac
     done
-    builtin printf '\e]7;file://%s%s\a' "$HOSTNAME" "$encoded"
+    builtin printf '\e]7;file://%s%s\a' "$host" "$encoded"
 }
 
 # Last among the prompt commands from the second prompt on (it was appended

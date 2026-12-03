@@ -4,7 +4,8 @@
 // pieces map like this:
 //
 //   pty master fd        -> two named pipes, one each way, joined to a
-//                           pseudoconsole (CreatePseudoConsole)
+//                           pseudoconsole (conpty(): Microsoft's own ConPTY, or
+//                           Windows' built-in CreatePseudoConsole)
 //   poll() with 100ms    -> an overlapped ReadFile and a 100ms wait, so the
 //                           output handler still gets its idle ticks
 //   O_NONBLOCK           -> PIPE_NOWAIT on our end of the input pipe, which
@@ -60,19 +61,44 @@ std::string lower(std::string s) {
     return s;
 }
 
+// Whether `to` is already a copy of `from`: same size, written no earlier.
+bool same_copy(const std::wstring& from, const std::wstring& to) {
+    WIN32_FILE_ATTRIBUTE_DATA a{}, b{};
+    if (!GetFileAttributesExW(from.c_str(), GetFileExInfoStandard, &a) ||
+        !GetFileAttributesExW(to.c_str(), GetFileExInfoStandard, &b)) {
+        return false;
+    }
+    return a.nFileSizeLow == b.nFileSizeLow && a.nFileSizeHigh == b.nFileSizeHigh &&
+           CompareFileTime(&b.ftLastWriteTime, &a.ftLastWriteTime) >= 0;
+}
+
 // The stub commands (see pty_bridge.cpp's stub_bin_dir for why they exist and
-// why the directory is vetted). Batch files, which PowerShell and cmd both
-// run by bare name through PATHEXT.
+// why the directory is vetted): sinkview.exe from beside sink.exe, copied as
+// sinkview.exe, sinkdemo.exe and sinksing.exe (src/sinkview_main.cpp), which
+// every shell runs by bare name, Git Bash included. Without it, batch files,
+// which PowerShell and cmd run by bare name through PATHEXT.
 const std::string& stub_bin_dir() {
     static const std::string dir = [] () -> std::string {
         std::string root = private_files::config_root();
         if (root.empty()) return {};
         std::string path = root + "/bin";
         if (!private_files::ensure_dir(path)) return {};
+        const std::string self = own_executable();
+        const std::wstring viewer = win::widen(self.substr(0, self.find_last_of('\\')) + "\\sinkview.exe");
+        const std::wstring wpath = win::widen(path);
+        if (!self.empty() && file_exists(win::narrow(viewer))) {
+            for (const wchar_t* name : { L"sinkview", L"sinkdemo", L"sinksing" }) {
+                const std::wstring exe = wpath + L"\\" + name + L".exe";
+                // A copy that's running can't be replaced; it's still a
+                // working stub, so that's not worth giving up the rest for.
+                if (!same_copy(viewer, exe)) CopyFileW(viewer.c_str(), exe.c_str(), FALSE);
+                DeleteFileW((wpath + L"\\" + name + L".cmd").c_str());  // the old stubs, which PATHEXT would find first
+            }
+            return path;
+        }
         static const char kStub[] = "@exit /b 0\r\n";
         if (!private_files::write_file(path + "/sinkdemo.cmd", kStub, 0700)) return {};
         if (!private_files::write_file(path + "/sinksing.cmd", kStub, 0700)) return {};
-        const std::string self = own_executable();
         if (!self.empty()) {
             const std::string view = "@\"" + self + "\" --view %*\r\n";
             private_files::write_file(path + "/sinkview.cmd", view, 0700);
@@ -80,6 +106,42 @@ const std::string& stub_bin_dir() {
         return path;
     }();
     return dir;
+}
+
+// The pseudoconsole functions: Microsoft's own ConPTY (conpty.dll, with the
+// OpenConsole.exe it starts) when it's beside sink.exe, as
+// vendor/build_windows_deps.sh puts it; Windows' built-in one otherwise.
+// The built-in one on Windows 10 re-renders what programs print: it drops
+// sequences it doesn't know (sixel, kitty graphics) and sends the ones it
+// passes on (OSC 133 prompt marks, OSC 7) ahead of the text around them.
+// SINK_CONPTY=inbox uses the built-in one regardless, to compare.
+struct ConPty {
+    HRESULT(WINAPI* create)(COORD, HANDLE, HANDLE, DWORD, HPCON*) = CreatePseudoConsole;
+    HRESULT(WINAPI* resize)(HPCON, COORD) = ResizePseudoConsole;
+    void(WINAPI* close)(HPCON) = ClosePseudoConsole;
+    bool bundled = false;
+};
+
+const ConPty& conpty() {
+    static const ConPty api = [] {
+        ConPty a;
+        std::string mode;
+        if (win::get_env(L"SINK_CONPTY", mode) && lower(mode) == "inbox") return a;
+        std::string dir = own_executable();
+        dir = dir.substr(0, dir.find_last_of('\\'));
+        HMODULE dll = LoadLibraryExW(win::widen(dir + "\\conpty.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        if (!dll) return a;
+        auto create = reinterpret_cast<decltype(a.create)>(GetProcAddress(dll, "ConptyCreatePseudoConsole"));
+        auto resize = reinterpret_cast<decltype(a.resize)>(GetProcAddress(dll, "ConptyResizePseudoConsole"));
+        auto close = reinterpret_cast<decltype(a.close)>(GetProcAddress(dll, "ConptyClosePseudoConsole"));
+        if (!create || !resize || !close || !file_exists(dir + "\\OpenConsole.exe")) return a;
+        a.create = create;
+        a.resize = resize;
+        a.close = close;
+        a.bundled = true;
+        return a;
+    }();
+    return api;
 }
 
 const std::string& integration_dir() {
@@ -277,6 +339,12 @@ bool PTYBridge::spawn(int cols, int rows, const std::string& cwd, int /*cell_px_
         }
     }
     const bool login = settings.login && !is_windows_native_shell(shell);
+    {
+        // C:\Program Files\PowerShell\7\pwsh.exe -> pwsh
+        std::string name = shell.substr(shell.find_last_of("\\/") == std::string::npos ? 0 : shell.find_last_of("\\/") + 1);
+        if (name.size() > 4 && lower(name.substr(name.size() - 4)) == ".exe") name.resize(name.size() - 4);
+        program_name_ = name;
+    }
     const shell_integration::Launch launch =
         shell_integration::plan(shell, shell_integration_enabled_ ? integration_dir() : std::string(),
                                 login, settings.args, settings.env);
@@ -332,7 +400,7 @@ bool PTYBridge::spawn(int cols, int rows, const std::string& cwd, int /*cell_px_
     }
     HPCON hpc = nullptr;
     const COORD size = { static_cast<SHORT>(std::max(cols, 1)), static_cast<SHORT>(std::max(rows, 1)) };
-    if (FAILED(CreatePseudoConsole(size, in_client.h, out_client.h, 0, &hpc))) {
+    if (FAILED(conpty().create(size, in_client.h, out_client.h, 0, &hpc))) {
         fprintf(stderr, "sink: CreatePseudoConsole failed (%lu)\n", GetLastError());
         return false;
     }
@@ -347,7 +415,7 @@ bool PTYBridge::spawn(int cols, int rows, const std::string& cwd, int /*cell_px_
     auto* attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_storage.data());
     if (!InitializeProcThreadAttributeList(attrs, 1, 0, &attr_size) ||
         !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, hpc, sizeof(hpc), nullptr, nullptr)) {
-        ClosePseudoConsole(hpc);
+        conpty().close(hpc);
         return false;
     }
     STARTUPINFOEXW si{};
@@ -378,7 +446,7 @@ bool PTYBridge::spawn(int cols, int rows, const std::string& cwd, int /*cell_px_
     DeleteProcThreadAttributeList(attrs);
     if (!created) {
         fprintf(stderr, "sink: couldn't start %s (%lu)\n", shell.c_str(), GetLastError());
-        ClosePseudoConsole(hpc);
+        conpty().close(hpc);
         return false;
     }
     if (job) AssignProcessToJobObject(job.h, pi.hProcess);
@@ -422,7 +490,7 @@ void PTYBridge::shutdown() {
     } else if (process_) {
         TerminateProcess(process_, 1);
     }
-    if (pseudo_console_) { ClosePseudoConsole(static_cast<HPCON>(pseudo_console_)); pseudo_console_ = nullptr; }
+    if (pseudo_console_) { conpty().close(static_cast<HPCON>(pseudo_console_)); pseudo_console_ = nullptr; }
     if (input_write_) { CloseHandle(input_write_); input_write_ = nullptr; }
     if (process_) { CloseHandle(process_); process_ = nullptr; }
     if (read_event_) { CloseHandle(read_event_); read_event_ = nullptr; }
@@ -432,7 +500,7 @@ void PTYBridge::shutdown() {
 void PTYBridge::resize_pty(int cols, int rows, int /*cell_px_w*/, int /*cell_px_h*/) {
     if (!pseudo_console_) return;
     const COORD size = { static_cast<SHORT>(std::max(cols, 1)), static_cast<SHORT>(std::max(rows, 1)) };
-    ResizePseudoConsole(static_cast<HPCON>(pseudo_console_), size);
+    conpty().resize(static_cast<HPCON>(pseudo_console_), size);
 }
 
 bool PTYBridge::write_to_pty(const char* data, size_t size) {

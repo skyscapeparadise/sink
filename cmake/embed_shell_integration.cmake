@@ -2,7 +2,7 @@
 # src/shell_integration.cpp), so the app always installs exactly the version
 # it was built with. Run at build time:
 #   cmake -DSRC=<shell-integration dir> -DOUT=<header> -P embed_shell_integration.cmake
-set(FILES zsh/.zshenv zsh/sink-integration.zsh bash/sink.bash)
+set(FILES zsh/.zshenv zsh/sink-integration.zsh bash/sink.bash powershell/sink.ps1)
 set(DELIM "SINK_SCRIPT")  # raw-string delimiters may be at most 16 characters
 set(BODY "// Generated from shell-integration/ by cmake/embed_shell_integration.cmake.\n// Edit the scripts, not this file.\n")
 string(APPEND BODY "static const ShellScript kShellScripts[] = {\n")

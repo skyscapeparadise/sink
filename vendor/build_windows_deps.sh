@@ -66,8 +66,10 @@ NCPU="$(nproc)"
 winpath() { cygpath -m "$1"; }
 
 # Everything that decides what gets built, so a change to any of it rebuilds.
-STAMP_VALUE="$(cat "$0" "${SCRIPT_DIR}"/build_{sdl3,sdl3_image,text_stack,shader_compiler}.sh \
-    "${SCRIPT_DIR}"/patches/sdl3-*.patch | sha256sum | cut -c1-12)"
+# (Not the ConPTY section at the end, which has its own: changing it doesn't
+# rebuild the libraries.)
+STAMP_VALUE="$( { sed '/^# ---- ConPTY/,$d' "$0"; cat "${SCRIPT_DIR}"/build_{sdl3,sdl3_image,text_stack,shader_compiler}.sh \
+    "${SCRIPT_DIR}"/patches/sdl3-*.patch; } | sha256sum | cut -c1-12)"
 
 # Skip a step whose prefix carries the current stamp.
 built() { [ -f "$1/.sink-win-stamp" ] && [ "$(cat "$1/.sink-win-stamp")" = "${STAMP_VALUE}" ]; }
@@ -226,6 +228,55 @@ if built "${SHADERC_PREFIX}"; then echo "shader compiler already built"; else
         -DSPIRV_CROSS_ENABLE_UTIL=OFF
     cp "${src}/LICENSE" "${SHADERC_PREFIX}/SPIRV-Cross-LICENSE"
     stamp "${SHADERC_PREFIX}"
+fi
+
+# ---- ConPTY, Microsoft's own build (MIT) --------------------------------------
+# conpty.dll and the OpenConsole.exe it runs, from the NuGet package Windows
+# Terminal's ConPTY ships in. Windows 10's built-in ConPTY re-renders what
+# programs print: escape sequences it doesn't know (sixel, kitty graphics)
+# are dropped, and the ones it passes on (OSC 133 prompt marks, OSC 7) come
+# out ahead of the text around them. This one passes them through in order.
+# pty_bridge_win.cpp uses it when it's beside sink.exe, the built-in one
+# otherwise. Nothing to build, so it has a stamp of its own.
+CONPTY_VERSION="1.25.261109001"
+CONPTY_SHA256="3d77f535df848e44225c2a8912ac844fecb23f3057732b639f3034b587496f09"
+CONPTY_PREFIX="${SCRIPT_DIR}/conpty"
+if [ -f "${CONPTY_PREFIX}/.sink-win-stamp" ] && [ "$(cat "${CONPTY_PREFIX}/.sink-win-stamp")" = "${CONPTY_VERSION}" ]; then
+    echo "ConPTY ${CONPTY_VERSION} already in place"
+else
+    fetch "https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/${CONPTY_VERSION}/microsoft.windows.console.conpty.${CONPTY_VERSION}.nupkg" \
+          "conpty-${CONPTY_VERSION}.nupkg" "${CONPTY_SHA256}"
+    rm -rf "${CONPTY_PREFIX}" "${BUILD_DIR}/conpty"
+    mkdir -p "${BUILD_DIR}/conpty" "${CONPTY_PREFIX}/bin" "${CONPTY_PREFIX}/include"
+    unzip -q "${CACHE_DIR}/conpty-${CONPTY_VERSION}.nupkg" -d "${BUILD_DIR}/conpty"
+    cp "${BUILD_DIR}/conpty/runtimes/win-x64/native/conpty.dll" "${CONPTY_PREFIX}/bin/"
+    cp "${BUILD_DIR}/conpty/build/native/runtimes/x64/OpenConsole.exe" "${CONPTY_PREFIX}/bin/"
+    cp "${BUILD_DIR}/conpty/inc/conpty.h" "${CONPTY_PREFIX}/include/"
+    # The package names its licence (MIT) rather than carrying the text.
+    cat > "${CONPTY_PREFIX}/conpty-LICENSE.txt" <<'LICENSE'
+MIT License
+
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE
+LICENSE
+    echo "${CONPTY_VERSION}" > "${CONPTY_PREFIX}/.sink-win-stamp"
 fi
 
 echo

@@ -5,12 +5,13 @@
 //     sinkview photo.jpg diagram.png
 //     curl -s https://example.com/cat.png | sinkview
 //
-// It's sink's own binary run as `sink --view`; shells sink starts have a
-// `sinkview` on their PATH that does that (see pty_bridge.cpp). Anything
-// macOS can open works -- JPEG, PNG, HEIC, GIF (its first frame), WebP,
-// TIFF -- turned upright the way Photos shows it, and shrunk to fit the
-// window when it's bigger. The picture goes out as the kitty graphics
-// protocol.
+// On macOS it's sink's own binary run as `sink --view`; shells sink starts
+// have a `sinkview` on their PATH that does that (see pty_bridge.cpp). On
+// Windows it's a small console program of its own, sinkview.exe
+// (sinkview_main.cpp), since sink.exe is a GUI program. Anything the system
+// can open works -- JPEG, PNG, HEIC, GIF (its first frame), WebP, TIFF --
+// turned upright the way Photos shows it, and shrunk to fit the window when
+// it's bigger. The picture goes out as the kitty graphics protocol.
 
 #include <cstdint>
 #include <string>

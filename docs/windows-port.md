@@ -161,6 +161,35 @@ Done:
       without a dialog. (Printing with nothing selected gave blank pages on
       both systems: `get_all_text` had lost the line that writes each row's
       characters. Fixed, with a test.)
+- [x] **Microsoft's ConPTY, bundled** (`vendor/build_windows_deps.sh`,
+      `pty_bridge_win.cpp`): `conpty.dll` and `OpenConsole.exe` from the
+      `Microsoft.Windows.Console.ConPTY` NuGet package (MIT, pinned and
+      checked like every other dependency), beside `sink.exe`. Windows 10's
+      own ConPTY re-renders what programs print: it drops sequences it
+      doesn't know (kitty graphics, sixel) and sends the ones it passes on
+      (OSC 133, OSC 7) ahead of the text around them. The bundled one passes
+      both through, in order (`pty_windows_test` checks a picture comes
+      through). `SINK_CONPTY=inbox` uses the built-in one, to compare. Both
+      drop the backslash of an `ESC \` string terminator, so sink's own
+      sequences end in BEL.
+- [x] **Shell integration** for all four shells, each telling sink where
+      prompts start (OSC 133) and where the shell is (for new tabs and
+      splits), with your own startup files loading as they always do:
+      PowerShell (5.1 and 7) runs `shell-integration/powershell/sink.ps1` as
+      a `-NoExit -EncodedCommand`, after the profile and whatever the
+      execution policy; cmd gets it through `PROMPT`, the directory going as
+      ConEmu's OSC 9;9, which sink now reads; Git Bash runs the bash script
+      as it is (sink maps `/c/...` to `C:/...`); WSL gets the bash and zsh
+      integrations through `WSLENV`, and they report `/mnt/c/...` as `C:/...`
+      and the distro's own files as `\\wsl.localhost\<distro>\...`.
+      `pty_windows_test` checks each shell's first prompt. Tabs are titled
+      after the shell until it titles itself.
+- [x] **sinkview** (`src/sinkview_main.cpp`): `sink.exe` is a GUI program
+      now (no console window from Explorer or the Start menu; its options
+      attach to the console they're run from), and pictures go out through
+      a small console `sinkview.exe`, which is also the `sinkdemo` and
+      `sinksing` stubs. As `.exe` copies rather than batch files, Git Bash
+      runs them by bare name.
 
 Next, roughly in order:
 
@@ -169,31 +198,17 @@ Next, roughly in order:
    vibrancy), where Windows 11 has them. Needs testing on Windows 11.
 2. **Video:** zero-copy D3D11 frames to the GPU (they go through the CPU
    today), and HDR through SDL's scRGB swapchain.
-3. **Shell integration:** PowerShell (prompt hooks for OSC 133 and OSC 7),
-   cmd (PROMPT with escapes), Git Bash (the existing bash script, paths as
-   `C:/...`), WSL (WSLENV to carry the variables in, `/mnt/c` paths, OSC 7
-   paths that are Linux paths).
-4. **sinkview:** a small console-subsystem `sinkview.exe` beside a GUI
-   `sink.exe` (a GUI program can't write to the console it's started from).
-5. **Packaging and updates:** installer (MSIX or Inno Setup), code signing,
-   an update path in place of Sparkle.
-6. **CI:** a `windows-latest` job beside the macOS one.
-7. **Port `prompt_editing_e2e`** onto PTYBridge with a PowerShell variant.
-8. **macOS on the shared shaders:** time SPIRV-Cross's Metal against the
+3. **Packaging and updates:** installer (MSIX or Inno Setup), code signing,
+   an update path in place of Sparkle; the Visual C++ runtime, which
+   `sink.exe` and the `sinkview.exe` copies need.
+4. **CI:** a `windows-latest` job beside the macOS one.
+5. **Port `prompt_editing_e2e`** onto PTYBridge with a PowerShell variant.
+6. **macOS on the shared shaders:** time SPIRV-Cross's Metal against the
    hand-written shaders on a Mac, and drop the hand-written ones if it keeps
    up.
 
 ## Open problems
 
-- **ConPTY on Windows 10 doesn't pass every sequence through.** The ConPTY
-  built into Windows 10 re-renders what programs print rather than passing it
-  straight through, and drops what it doesn't understand: sixel and kitty
-  graphics (DCS/APC), the kitty keyboard protocol, and possibly OSC 133 and
-  synchronized output. Windows Terminal and WezTerm get around this by
-  shipping their own `conpty.dll` + `OpenConsole.exe` from microsoft/terminal
-  (MIT), which has a passthrough mode. sink most likely needs to do the
-  same for inline images and the keyboard protocol to work on Windows 10.
-  This needs verifying sequence by sequence.
 - **No pixel size.** ConPTY has no equivalent of `ws_xpixel`/`ws_ypixel`, so
   `sinkview` has to ask the terminal (CSI 14/16 t) instead of the kernel.
 - **Hardening gaps under MSVC.** There's `/GS`, `/guard:cf`, `/CETCOMPAT` and ASLR,
@@ -208,8 +223,7 @@ Next, roughly in order:
 - **Colour management for pictures.** WIC doesn't convert from an embedded
   profile on its own; Display P3 pictures look slightly washed out until
   `IWICColorTransform` is wired in.
-- **Stub commands in Git Bash and WSL.** `sinkdemo`, `sinksing` and
-  `sinkview` are `.cmd` files, which PowerShell and cmd find by bare name but
-  bash doesn't.
+- **Stubs in WSL.** WSL runs Windows programs by their full name
+  (`sinkview.exe`), so `sinkview` alone isn't found there.
 - **Performance parity** has to be measured, not assumed: `sink_bench` and
   `pty_bench` against the macOS numbers, and MSVC against clang-cl.

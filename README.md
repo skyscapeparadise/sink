@@ -33,7 +33,7 @@ sink is still in beta, so you might hit a rough edge here and there. if you do, 
 - clicking on a zsh autosuggestion won't accidentally accept it
 
 **shell integration, built in**
-- works with zsh and bash out of the box, no setup
+- works with zsh and bash out of the box, no setup (and on windows with powershell, cmd, git bash and wsl too)
 - ⌘↑ and ⌘↓ jump between prompts, and new tabs and splits open in whatever folder you're in
 - your dotfiles load exactly like they normally do (and if you'd rather it stayed out of your shell, see [config](#config))
 

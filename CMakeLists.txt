@@ -265,7 +265,9 @@ endif()
 # All of them rather than $<TARGET_RUNTIME_DLLS>, which only knows the
 # libraries linked directly and so misses FreeType and HarfBuzz behind SDL3_ttf.
 if(WIN32)
-    file(GLOB SINK_RUNTIME_DLLS "${CMAKE_CURRENT_SOURCE_DIR}/vendor/*/bin/*.dll")
+    # (and OpenConsole.exe, which the bundled conpty.dll starts: vendor/conpty)
+    file(GLOB SINK_RUNTIME_DLLS "${CMAKE_CURRENT_SOURCE_DIR}/vendor/*/bin/*.dll"
+                                "${CMAKE_CURRENT_SOURCE_DIR}/vendor/conpty/bin/OpenConsole.exe")
     # And Microsoft's shader compiler from the Windows SDK (dxcompiler.dll,
     # with dxil.dll, which signs what it makes; both redistributable):
     # gpu_shader.cpp compiles shaders to DXIL with it as sink runs.
@@ -302,6 +304,7 @@ set(SHELL_INTEGRATION_FILES
     ${CMAKE_SOURCE_DIR}/shell-integration/zsh/.zshenv
     ${CMAKE_SOURCE_DIR}/shell-integration/zsh/sink-integration.zsh
     ${CMAKE_SOURCE_DIR}/shell-integration/bash/sink.bash
+    ${CMAKE_SOURCE_DIR}/shell-integration/powershell/sink.ps1
 )
 add_custom_command(
     OUTPUT ${SHELL_INTEGRATION_INC}
@@ -724,6 +727,7 @@ if(WIN32)
         ${SHELL_INTEGRATION_INC}
     )
     target_include_directories(pty_windows_test PRIVATE src ${CMAKE_BINARY_DIR}/generated)
+    sink_copy_runtime_dlls(pty_windows_test)  # the bundled ConPTY
     add_test(NAME pty_windows COMMAND pty_windows_test)
     set_tests_properties(pty_windows PROPERTIES LABELS integration TIMEOUT 300)
 endif()
@@ -735,4 +739,19 @@ if(WIN32)
     target_include_directories(print_windows_test PRIVATE src)
     add_test(NAME print_windows COMMAND print_windows_test)
     set_tests_properties(print_windows PROPERTIES LABELS integration TIMEOUT 120)
+endif()
+
+# Windows: sink.exe is a GUI program, so starting it from Explorer or the
+# Start menu doesn't open a console beside it (its command-line options
+# attach to the console they're run from: see main.cpp). sinkview.exe is the
+# console program shells in sink run to show pictures, and the sinkdemo and
+# sinksing stubs (src/sinkview_main.cpp).
+if(WIN32 AND TARGET sink)
+    set_target_properties(sink PROPERTIES WIN32_EXECUTABLE ON)
+    add_executable(sinkview src/sinkview_main.cpp src/sinkview.cpp src/picture.cpp)
+    target_include_directories(sinkview PRIVATE src)
+    # zlib linked in: the stub copies run away from sink.exe's DLLs.
+    target_include_directories(sinkview SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/zlib/include")
+    target_link_libraries(sinkview PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/zlib/lib/zlibstatic.lib")
+    add_dependencies(sink sinkview)  # copied beside sink.exe, which installs it
 endif()

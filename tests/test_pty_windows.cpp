@@ -6,6 +6,8 @@
 
 #include "pty_bridge.hpp"
 
+#include <windows.h>
+
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -111,6 +113,86 @@ static void test_shutdown_while_flooding() {
     std::printf("ok   shutdown while flooding\n");
 }
 
+// With the integration on, the shell's first prompt carries its marks:
+// OSC 133;A where the prompt starts, and the directory in the form sink reads
+// from that shell (OSC 7, or OSC 9;9 from cmd).
+static void test_integration(const char* name, const char* command, const char* cwd_mark) {
+    if (command[0] && PTYBridge::find_program(command).empty()) {
+        std::printf("skip %s integration: not installed\n", name);
+        return;
+    }
+    PTYBridge::set_shell_integration_enabled(true);
+    PTYBridge::ShellSettings s;
+    s.command = command;
+    PTYBridge::set_shell_settings(s);
+    PTYBridge pty;
+    CHECK(pty.spawn(100, 30));
+    bool found = false;
+    std::string out = read_until(pty, "\x1b]133;B", 30.0, found);
+    const bool marked = out.find("\x1b]133;A") != std::string::npos && out.find(cwd_mark) != std::string::npos;
+    if (!found || !marked) {
+        std::printf("%s integration: marks missing in:\n", name);
+        for (unsigned char ch : out) std::printf(ch == 27 ? "<ESC>" : ch == 7 ? "<BEL>" : "%c", ch);
+        std::printf("\n");
+    }
+    CHECK(found && marked);
+    pty.shutdown();
+    PTYBridge::set_shell_integration_enabled(false);
+    const size_t at = out.find(cwd_mark);
+    const size_t end = at == std::string::npos ? at : out.find('\a', at);
+    const std::string where = end == std::string::npos ? std::string() : out.substr(at + 2, end - at - 2);
+    if (found && marked) std::printf("ok   %s integration (%s)\n", name, where.c_str());
+}
+
+// sinkview.exe's picture (the kitty graphics protocol: an APC sequence)
+// comes through ConPTY to sink. The one built into Windows 10 drops APC
+// sequences; the bundled one passes them through.
+static void test_sinkview_through_conpty() {
+    wchar_t self[MAX_PATH];
+    const DWORD n = GetModuleFileNameW(nullptr, self, MAX_PATH);
+    std::wstring viewer(self, n);
+    viewer = viewer.substr(0, viewer.find_last_of(L'\\')) + L"\\sinkview.exe";
+    if (GetFileAttributesW(viewer.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        std::printf("skip sinkview: not built\n");
+        return;
+    }
+    // A 1x1 red PNG.
+    static const unsigned char kPng[] = {
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+        0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+        0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+        0x44, 0xAE, 0x42, 0x60, 0x82,
+    };
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    const std::wstring png = std::wstring(temp) + L"sink-sinkview-test.png";
+    HANDLE f = CreateFileW(png.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    DWORD written = 0;
+    WriteFile(f, kPng, sizeof(kPng), &written, nullptr);
+    CloseHandle(f);
+
+    auto narrow = [](const std::wstring& w) {
+        std::string s(WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, s.data(), static_cast<int>(s.size()), nullptr, nullptr);
+        s.resize(s.size() - 1);
+        return s;
+    };
+    PTYBridge::set_shell_settings(PTYBridge::ShellSettings{});
+    PTYBridge pty;
+    CHECK(pty.spawn(100, 30));
+    const std::string line = "& '" + narrow(viewer) + "' '" + narrow(png) + "'; 'sv-' + 'done'\r";
+    pty.write_to_pty(line.data(), line.size());
+    bool found = false;
+    const std::string out = read_until(pty, "sv-done", 30.0, found);
+    const bool picture = out.find("\x1b_G") != std::string::npos;
+    if (!picture) std::printf("sinkview: no kitty graphics sequence came through\n");
+    CHECK(found && picture);
+    pty.shutdown();
+    DeleteFileW(png.c_str());
+    if (found && picture) std::printf("ok   sinkview through ConPTY\n");
+}
+
 int main() {
     PTYBridge::set_shell_integration_enabled(false);
     const ShellCase cases[] = {
@@ -121,6 +203,12 @@ int main() {
     };
     for (const ShellCase& c : cases) run_case(c);
     test_shutdown_while_flooding();
+
+    test_integration("PowerShell", "", "\x1b]7;file:///");
+    test_integration("cmd", "cmd", "\x1b]9;9;");
+    test_integration("Git Bash", "C:\\Program Files\\Git\\bin\\bash.exe", "\x1b]7;file://");
+    test_integration("WSL", "wsl", "\x1b]7;file://");
+    test_sinkview_through_conpty();
 
     std::printf("%d checks, %d failed\n", checks_run, checks_failed);
     return checks_failed == 0 ? 0 : 1;

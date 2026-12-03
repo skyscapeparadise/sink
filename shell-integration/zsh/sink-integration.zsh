@@ -86,10 +86,20 @@ _sink_line_pre_redraw() {
     builtin print -rn -- $'\e]6973;L='"${#BUFFER}"$'\a'
 }
 
-# file://host/path, with the path percent-encoded byte by byte.
+# file://host/path, with the path percent-encoded byte by byte. Inside WSL,
+# sink runs on Windows, so the path is one Windows can open: /mnt/c/... is
+# C:/..., and the distro's own files are \\wsl.localhost\<distro>\...
 _sink_report_cwd() {
     builtin emulate -L zsh
     builtin setopt extended_glob no_multibyte
-    local encoded=${PWD//(#m)[^A-Za-z0-9\/._~-]/%${(l:2::0:)$(( [##16] #MATCH ))}}
-    builtin print -rn -- $'\e]7;file://'"${HOST}${encoded}"$'\a'
+    local dir=$PWD host=$HOST
+    if [[ -n ${WSL_DISTRO_NAME-} ]]; then
+        if [[ $dir == /mnt/[a-zA-Z] || $dir == /mnt/[a-zA-Z]/* ]]; then
+            local rest=${dir[7,-1]}; host='' dir="/${dir[6]}:${rest:-/}"
+        else
+            host='wsl.localhost' dir="/$WSL_DISTRO_NAME$dir"
+        fi
+    fi
+    local encoded=${dir//(#m)[^A-Za-z0-9\/._~-]/%${(l:2::0:)$(( [##16] #MATCH ))}}
+    builtin print -rn -- $'\e]7;file://'"${host}${encoded}"$'\a'
 }

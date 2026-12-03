@@ -2253,6 +2253,39 @@ static void test_osc_cwd() {
     CHECK(g.get_working_directory() == before);
     feed(p, g, "\x1b]7;\x1b\\");
     CHECK(g.get_working_directory() == before);
+
+#if defined(_WIN32)
+    // Windows' own shapes: a drive in the URL, Git Bash's /c/..., a WSL
+    // distro's files, and cmd's ConEmu-style OSC 9;9 with a plain path.
+    feed(p, g, "\x1b]7;file:///C:/Users/kady\x07");
+    CHECK(g.get_working_directory() == "C:/Users/kady");
+    // This machine's name in another case, as Git Bash sends it.
+    {
+        char self[256] = {0};
+        DWORD n = sizeof(self) - 1;
+        if (GetComputerNameExA(ComputerNameDnsHostname, self, &n) && n > 0) {
+            std::string shouted(self);
+            for (char& ch : shouted) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+            feed(p, g, "\x1b]7;file://" + shouted + "/c/Windows\x07");
+            CHECK(g.get_working_directory() == "C:/Windows");
+        }
+    }
+    feed(p, g, "\x1b]7;file:///d/sink/src\x07");
+    CHECK(g.get_working_directory() == "D:/sink/src");
+    feed(p, g, "\x1b]7;file:///c\x07");
+    CHECK(g.get_working_directory() == "C:/");
+    feed(p, g, "\x1b]7;file://wsl.localhost/Ubuntu/home/kady\x07");
+    CHECK(g.get_working_directory() == "\\\\wsl.localhost\\Ubuntu\\home\\kady");
+    feed(p, g, "\x1b]9;9;C:\\Program Files\x1b\\");
+    CHECK(g.get_working_directory() == "C:\\Program Files");
+    feed(p, g, "\x1b]9;9;\"D:\\sink\"\x1b\\");
+    CHECK(g.get_working_directory() == "D:\\sink");
+    before = g.get_working_directory();
+    feed(p, g, "\x1b]9;9;relative\\path\x1b\\");
+    CHECK(g.get_working_directory() == before);
+    feed(p, g, "\x1b]9;4;1;50\x1b\\");  // ConEmu's progress, not a directory
+    CHECK(g.get_working_directory() == before);
+#endif
 }
 
 // A CSI sequence carrying an absurd number of parameters must not be able to
@@ -2543,8 +2576,22 @@ static void test_shell_integration_plan() {
     // Windows shell names, as plan() sees them.
     auto gb = shell_integration::plan("C:\\Program Files\\Git\\bin\\bash.exe", "C:/d");
     CHECK(has(gb, "SINK_BASH_INTEGRATION", "C:/d/bash/sink.bash"));
+    // PowerShell: the integration as a -NoExit command, run after the
+    // profile, in -EncodedCommand's UTF-16LE base64; none when [shell] args
+    // are given, since they may have a command of their own.
     auto ps = shell_integration::plan("C:\\Program Files\\PowerShell\\7\\pwsh.exe", "C:/d", false);
-    CHECK((ps.argv == std::vector<std::string>{ "C:\\Program Files\\PowerShell\\7\\pwsh.exe" }) && ps.set.empty());
+    CHECK(ps.argv.size() == 4 && ps.argv[1] == "-NoExit" && ps.argv[2] == "-EncodedCommand" && ps.set.empty());
+    // "# s" as UTF-16LE is 23 00 20 00 73 00: base64 "IwAgAHMA".
+    CHECK(ps.argv.size() == 4 && ps.argv[3].rfind("IwAgAHMA", 0) == 0 && ps.argv[3].size() % 4 == 0);
+    auto ps_args = shell_integration::plan("powershell.exe", "C:/d", false, { "-NoProfile" });
+    CHECK((ps_args.argv == std::vector<std::string>{ "powershell.exe", "-NoProfile" }));
+    // cmd: its PROMPT, round the user's own; the directory as OSC 9;9.
+    auto cmd = shell_integration::plan("C:\\Windows\\System32\\cmd.exe", "C:/d", false, {}, { { "PROMPT", "$N$G" } });
+    CHECK(has(cmd, "PROMPT", "$E]9;9;$P\a$E]133;A\a$N$G$E]133;B\a"));
+    // WSL: both integrations, carried in through WSLENV.
+    auto wsl = shell_integration::plan("wsl.exe", "C:/d", false, {}, { { "WSLENV", "MINE" } });
+    CHECK(has(wsl, "WSLENV", "MINE:SINK_BASH_INTEGRATION/p:PROMPT_COMMAND:ZDOTDIR/p:SINK_SHELL_INTEGRATION_DIR/p"));
+    CHECK(has(wsl, "ZDOTDIR", "C:/d/zsh") && has(wsl, "SINK_BASH_INTEGRATION", "C:/d/bash/sink.bash"));
     return;
 #endif
     CHECK(PTYBridge::find_program("/bin/zsh") == "/bin/zsh");

@@ -97,7 +97,7 @@ Window window_size() {
 bool show(const picture::Source& src, const std::string& name) {
     int w = 0, h = 0;
     if (!src.ok()) {
-        std::cerr << "sinkview: " << name << " isn't a picture macOS can open" << std::endl;
+        std::cerr << "sinkview: " << name << " isn't a picture this computer can open" << std::endl;
         return false;
     }
     if (!src.size(w, h)) {

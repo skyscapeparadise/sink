@@ -81,7 +81,13 @@ public:
     // before any shell is spawned.
     static void set_output_notify(void (*notify)()) { output_notify_ = notify; }
 
+    // The program spawn() started, by name ("powershell", "cmd", "wsl"):
+    // the tab's title on Windows until the shell sets one, since PowerShell
+    // and cmd never do. Empty on macOS, where shells title their own tabs.
+    const std::string& program_name() const { return program_name_; }
+
 private:
+    std::string program_name_;
     static void (*output_notify_)();
     static bool shell_integration_enabled_;
     static ShellSettings shell_settings_;
