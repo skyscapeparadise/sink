@@ -30,10 +30,12 @@ constexpr UINT_PTR kSubclassId = 0x5157;  // any value unique to this subclass
 
 struct Frame {
     SDL_Window* sdl = nullptr;
+    // sink draws the title bar (install). False for a window that keeps
+    // Windows' own (use_standard_frame), which only follows the zoom here.
+    bool custom = true;
     float strip_height = 0.0f;  // points
-    // Pixels per point, as SDL has it for this window -- the scale sink draws
-    // the strip at, which is what the hit test has to match. (Not the
-    // display's DPI: SDL works in pixels on Windows, at density 1.)
+    // Pixels per point: the display's scale, which sink draws the strip at
+    // (main.cpp's window_pixel_density) and so what the hit test has to use.
     float scale = 1.0f;
     SDL_FRect minimize{}, maximize{}, close{};
     std::vector<SDL_FRect> interactive;
@@ -162,6 +164,11 @@ LRESULT CALLBACK frame_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, U
     if (it == g_frames.end()) return DefSubclassProc(hwnd, msg, wparam, lparam);
     Frame& f = it->second;
 
+    // A window with Windows' own title bar only needs the zoom handling.
+    if (!f.custom && msg != WM_GETDPISCALEDSIZE && msg != WM_DPICHANGED && msg != WM_NCDESTROY) {
+        return DefSubclassProc(hwnd, msg, wparam, lparam);
+    }
+
     switch (msg) {
     case WM_NCCALCSIZE:
         if (wparam == TRUE) {
@@ -233,6 +240,22 @@ LRESULT CALLBACK frame_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, U
         }
         break;
 
+    // Windows' zoom changed, or the window moved to a display with another
+    // scale. SDL's own handling keeps the window the same size in pixels, so
+    // a 1000-point window would shrink on screen as the zoom went up. Windows'
+    // default keeps it the same size in points -- what scaling is supposed to
+    // do -- so both messages bypass SDL. Resizing the window is what tells SDL
+    // the scale changed (SDL_CheckWindowPixelSizeChanged), and sink follows
+    // that in refresh_display_scale.
+    case WM_GETDPISCALEDSIZE:
+        return FALSE;  // scale the window linearly with the DPI
+    case WM_DPICHANGED: {
+        const RECT* r = reinterpret_cast<const RECT*>(lparam);
+        SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
+
     case WM_SYSCOMMAND:
         // The window's close (its button, Alt+F4, the system menu) closes
         // the whole window, every tab in it, as it does in every tabbed
@@ -297,13 +320,24 @@ void install(SDL_Window* window) {
                  SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+void use_standard_frame(SDL_Window* window) {
+    HWND hwnd = hwnd_of(window);
+    if (!hwnd || g_frames.count(hwnd)) return;
+    const BOOL dark = TRUE;
+    DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+    Frame& f = g_frames[hwnd];
+    f.sdl = window;
+    f.custom = false;
+    SetWindowSubclass(hwnd, frame_proc, kSubclassId, 0);
+}
+
 void set_layout(SDL_Window* window, float strip_height,
                 const SDL_FRect& minimize, const SDL_FRect& maximize, const SDL_FRect& close,
                 const std::vector<SDL_FRect>& interactive) {
     Frame* f = frame_of(window);
     if (!f) return;
     f->strip_height = strip_height;
-    const float density = SDL_GetWindowPixelDensity(window);
+    const float density = SDL_GetWindowDisplayScale(window);
     f->scale = density > 0.0f ? density : 1.0f;
     f->minimize = minimize;
     f->maximize = maximize;

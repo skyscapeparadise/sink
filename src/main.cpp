@@ -794,10 +794,81 @@ static float get_top_offset_pts(TerminalWindow* tw) {
 
 // Pixels per point for a window's backing store: what layout's points have to
 // be multiplied by to land on the right pixels.
+//
+// On Windows that's the display's scale (the "Scale" in Windows' display
+// settings: 1.5 at 150%). SDL works in pixels there -- window sizes and mouse
+// positions included, at a pixel density of 1 -- so sink defines its points
+// as pixels over that scale, the same points it has on macOS, and converts
+// what SDL hands it (window_size_pts, mouse_state_pts, points_from_pixels).
+// It changes with Windows' zoom and from display to display; the per-frame
+// check in refresh_display_scale follows it.
 static float window_pixel_density(SDL_Window* window) {
+#if defined(_WIN32)
+    float density = window ? SDL_GetWindowDisplayScale(window) : 0.0f;
+#else
     float density = window ? SDL_GetWindowPixelDensity(window) : 0.0f;
+#endif
     return density > 0.0f ? density : 1.0f;
 }
+
+// The window's size in points.
+static void window_size_pts(SDL_Window* window, int* w, int* h) {
+    SDL_GetWindowSize(window, w, h);
+#if defined(_WIN32)
+    const float s = window_pixel_density(window);
+    if (w) *w = static_cast<int>(std::lround(*w / s));
+    if (h) *h = static_cast<int>(std::lround(*h / s));
+#endif
+}
+
+// The pointer's position over the window with mouse focus, in its points.
+static void mouse_state_pts(float* x, float* y) {
+    SDL_GetMouseState(x, y);
+#if defined(_WIN32)
+    const float s = window_pixel_density(SDL_GetMouseFocus());
+    if (x) *x /= s;
+    if (y) *y /= s;
+#endif
+}
+
+#if defined(_WIN32)
+// An event's window coordinates, from SDL's pixels into the points the rest
+// of sink works in -- done once, as events arrive, for the terminal windows
+// (Settings, its own window, does its own scaling).
+static void points_from_pixels(SDL_Event* event, const std::vector<TerminalWindow*>& windows) {
+    SDL_Window* window = SDL_GetWindowFromEvent(event);
+    if (!window) return;
+    bool ours = false;
+    for (const TerminalWindow* tw : windows) ours = ours || tw->window == window;
+    if (!ours) return;
+    const float s = window_pixel_density(window);
+    if (s == 1.0f) return;
+    switch (event->type) {
+    case SDL_EVENT_MOUSE_MOTION:
+        event->motion.x /= s; event->motion.y /= s;
+        event->motion.xrel /= s; event->motion.yrel /= s;
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        event->button.x /= s; event->button.y /= s;
+        break;
+    case SDL_EVENT_MOUSE_WHEEL:
+        event->wheel.mouse_x /= s; event->wheel.mouse_y /= s;
+        break;
+    case SDL_EVENT_WINDOW_RESIZED:
+        event->window.data1 = static_cast<Sint32>(std::lround(event->window.data1 / s));
+        event->window.data2 = static_cast<Sint32>(std::lround(event->window.data2 / s));
+        break;
+    case SDL_EVENT_DROP_POSITION:
+    case SDL_EVENT_DROP_FILE:
+    case SDL_EVENT_DROP_TEXT:
+        event->drop.x /= s; event->drop.y /= s;
+        break;
+    default:
+        break;
+    }
+}
+#endif
 
 // The window's font at its current scale, and the cell size that follows.
 static void load_window_font(AppState* state, TerminalWindow* tw) {
@@ -891,6 +962,11 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
         return nullptr;
     }
 #if defined(_WIN32)
+    // 1000x480 is in points; SDL made it 1000x480 pixels. Scaled while the
+    // window is still hidden, so it opens at the size it's meant to be.
+    if (const float s = window_pixel_density(tw->window); s != 1.0f) {
+        SDL_SetWindowSize(tw->window, static_cast<int>(std::lround(1000 * s)), static_cast<int>(std::lround(480 * s)));
+    }
     win_frame::install(tw->window);
 #endif
 
@@ -972,7 +1048,7 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
 
     // Settle initial grid scale dimensions
     int win_w = 0, win_h = 0;
-    SDL_GetWindowSize(tw->window, &win_w, &win_h);
+    window_size_pts(tw->window, &win_w, &win_h);
     float top_offset_pts = get_top_offset_pts(tw);
     int cols = std::max(40, static_cast<int>((win_w - 2 * state->padding) / tw->cell_w));
     int rows = std::max(10, static_cast<int>((win_h - 2 * state->padding - top_offset_pts) / tw->cell_h));
@@ -1172,7 +1248,7 @@ static PaneNode* find_leaf(PaneNode* node, Pane* pane);
 
 static void layout_panes(AppState* state, TerminalWindow* tw, bool apply_grids = true) {
     int w = 0, h = 0;
-    SDL_GetWindowSize(tw->window, &w, &h);
+    window_size_pts(tw->window, &w, &h);
     float top = get_top_offset_pts(tw);
     SDL_FRect whole = { 0.0f, top, static_cast<float>(w), static_cast<float>(h) - top };
     PaneNode* zoomed_leaf = tw->zoomed ? find_leaf(tw->root.get(), tw->zoomed) : nullptr;
@@ -2079,6 +2155,9 @@ static void perform_cut_action(TerminalWindow* tw) {
 SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
     AppState* state = static_cast<AppState*>(appstate);
     if (!state) return SDL_APP_FAILURE;
+#if defined(_WIN32)
+    points_from_pixels(event, state->windows);
+#endif
 
     // Handle macOS menu settings trigger
     if (get_settings_requested() && !state->settings_ui.is_open()) {
@@ -3236,7 +3315,7 @@ static void render_title_bar(AppState* state, TerminalWindow* tw) {
 
     title_bar::Model m;
     int w = 0, h = 0;
-    SDL_GetWindowSize(tw->window, &w, &h);
+    window_size_pts(tw->window, &w, &h);
     m.width = static_cast<float>(w);
     m.height = strip;
     const std::vector<SDL_Window*> tabs = win_frame::tabs_of(tw->window, &m.selected);
@@ -3256,7 +3335,7 @@ static void render_title_bar(AppState* state, TerminalWindow* tw) {
     win_frame::set_layout(tw->window, strip, l.minimize, l.maximize, l.close, interactive);
 
     float mx = -1.0f, my = -1.0f;
-    if (SDL_GetMouseFocus() == tw->window) SDL_GetMouseState(&mx, &my);
+    if (SDL_GetMouseFocus() == tw->window) mouse_state_pts(&mx, &my);
     SDL_SetRenderViewport(tw->renderer, nullptr);
     SDL_SetRenderClipRect(tw->renderer, nullptr);
     title_bar::draw(tw->renderer, tw->title_font, m, l, s, mx, my);
@@ -4037,7 +4116,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
                 f.frame = tw->user_shader_frame++;
                 float mx = 0.0f, my = 0.0f;
                 if (SDL_GetMouseFocus() == tw->window) {
-                    SDL_GetMouseState(&mx, &my);
+                    mouse_state_pts(&mx, &my);
                     f.mouse_x = mx * tw->display_scale;
                     f.mouse_y = static_cast<float>(draw_h) - my * tw->display_scale;  // from the bottom
                 }

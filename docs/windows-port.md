@@ -86,36 +86,43 @@ Done:
       close (button, Alt+F4) closes all of its tabs, as in every tabbed
       Windows app. New windows and tabs appear once they've drawn, so
       there's no white flash.
+- [x] **Scaling.** SDL works in pixels on Windows (a pixel density of 1 even
+      at 150%), so sink's points there are pixels over the display's scale,
+      the same points as on macOS: one conversion of event coordinates as
+      they arrive, window sizes and the pointer through helpers, and the
+      display scale as the density. When Windows' zoom changes, or a window
+      moves to a display with another scale, windows keep their size in
+      points (`WM_DPICHANGED`; SDL's own handling would keep their pixel
+      size) and the text is rasterized again, Settings' included.
+- [x] Settings at the right size, with its logos and a dark title bar.
+- [x] The icon (`windows/sink.ico`, from the 1024px Icon Composer export by
+      `tools/make_windows_icon.ps1`) and version information in `sink.exe`.
 
 Next, roughly in order:
 
-1. **HiDPI.** SDL works in pixels on Windows (density 1 even at 150%), so
-   sink currently draws at 100% on scaled displays: text and the title bar
-   are two-thirds the size they should be on a 150% screen. Points need to
-   follow the display's scale, as they do on macOS.
-2. **The menu** behind the title bar's menu button (it opens Settings for
+1. **The menu** behind the title bar's menu button (it opens Settings for
    now), in sink's style; Ctrl shortcuts in place of Cmd; switching tabs
    from the keyboard, reordering by dragging, middle-click to close; the
    taskbar badge (ITaskbarList3); printing.
-3. **Shaders:** a single source for the background, CRT, hue shift and shader
+2. **Shaders:** a single source for the background, CRT, hue shift and shader
    backgrounds, built for D3D12/Vulkan as well as Metal; user shaders through
    SPIRV-Cross's HLSL backend, which is already built.
-4. **Fonts:** DirectWrite in place of CoreText (`system_fonts.cpp`), for
+3. **Fonts:** DirectWrite in place of CoreText (`system_fonts.cpp`), for
    lookup by name and fallback.
-5. **Video:** zero-copy D3D11 frames to the GPU (they go through the CPU
+4. **Video:** zero-copy D3D11 frames to the GPU (they go through the CPU
    today), and HDR through SDL's scRGB swapchain.
-6. **Shell integration:** PowerShell (prompt hooks for OSC 133 and OSC 7),
+5. **Shell integration:** PowerShell (prompt hooks for OSC 133 and OSC 7),
    cmd (PROMPT with escapes), Git Bash (the existing bash script, paths as
    `C:/...`), WSL (WSLENV to carry the variables in, `/mnt/c` paths, OSC 7
    paths that are Linux paths).
-7. **Backdrops:** frosted/clear desktop backgrounds through DWM, and Mica
+6. **Backdrops:** frosted/clear desktop backgrounds through DWM, and Mica
    behind the title bar on Windows 11.
-8. **sinkview:** a small console-subsystem `sinkview.exe` beside a GUI
+7. **sinkview:** a small console-subsystem `sinkview.exe` beside a GUI
    `sink.exe` (a GUI program can't write to the console it's started from).
-9. **Packaging and updates:** installer (MSIX or Inno Setup), code signing,
+8. **Packaging and updates:** installer (MSIX or Inno Setup), code signing,
    an update path in place of Sparkle.
-10. **CI:** a `windows-latest` job beside the macOS one.
-11. **Port `prompt_editing_e2e`** onto PTYBridge with a PowerShell variant.
+9. **CI:** a `windows-latest` job beside the macOS one.
+10. **Port `prompt_editing_e2e`** onto PTYBridge with a PowerShell variant.
 
 ## Open problems
 

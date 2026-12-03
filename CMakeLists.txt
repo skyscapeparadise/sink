@@ -344,6 +344,11 @@ if(APPLE)
 elseif(WIN32)
     # The same interface (macos_menu.h), for Windows.
     list(APPEND SOURCES src/platform_win.cpp src/win_frame.cpp src/title_bar.cpp)
+    # sink.exe's icon (windows/sink.ico, made by tools/make_windows_icon.ps1)
+    # and version information.
+    set(SINK_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/windows/sink.ico")
+    configure_file(windows/sink.rc.in ${CMAKE_BINARY_DIR}/generated/sink.rc @ONLY)
+    list(APPEND SOURCES ${CMAKE_BINARY_DIR}/generated/sink.rc)
 endif()
 
 if(SINK_HAVE_FFMPEG)

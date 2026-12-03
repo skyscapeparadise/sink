@@ -26,6 +26,12 @@ enum Caption { kNone = 0, kMinimize, kMaximize, kClose };
 // Takes over the title bar of `window`. Call once, before it's first shown.
 void install(SDL_Window* window);
 
+// For a window that keeps Windows' own title bar (Settings): makes it the
+// dark one, whatever the system theme (sink's panels are dark), and keeps
+// the window the same size in points when Windows' zoom changes, as install()
+// does for sink's own windows.
+void use_standard_frame(SDL_Window* window);
+
 // Where things are in the strip, in window points. `strip_height` 0 (full
 // screen) leaves the whole window to the content. `interactive` are the
 // parts sink handles itself (tabs, the menu and new-tab buttons); the rest
