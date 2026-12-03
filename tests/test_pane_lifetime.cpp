@@ -44,8 +44,14 @@ int main(int argc, char** argv) {
     }
 
     PTYBridge::ShellSettings sh;
+#if defined(_WIN32)
+    // Windows has no `yes`; a for /l loop with a step of 0 never ends.
+    sh.command = "cmd";
+    sh.args = {"/q", "/c", "for /l %i in (0,0,1) do @echo sink pane lifetime test: a line of output, again and again"};
+#else
     sh.command = "/usr/bin/yes";
     sh.args = {"sink pane lifetime test: a line of output, again and again"};
+#endif
     sh.login = false;
     PTYBridge::set_shell_settings(sh);
     PTYBridge::set_shell_integration_enabled(false);
@@ -66,6 +72,30 @@ int main(int argc, char** argv) {
             return 1;
         }
         const bool stall = round % 10 == 9;
+#if defined(_WIN32)
+        // Starting a process under ConPTY takes tens of milliseconds, where
+        // `yes` on macOS is writing within one -- so without this most rounds
+        // would free the pane before there was any flood to free it in. Wait
+        // for the first output, then start the clock.
+        {
+            const auto give_up = clk::now() + std::chrono::seconds(5);
+            bool started = false;
+            while (!started && clk::now() < give_up) {
+                if (threaded) {
+                    auto g = pane->lock();
+                    started = g->get_cursor_row() > 0 || g->get_scrollback_size() > 0;
+                } else {
+                    pane->pty.read_pending(buf);
+                    if (!buf.empty()) {
+                        pane->lock().parse(buf.data(), buf.size());
+                        parsed += static_cast<long long>(buf.size());
+                        started = true;
+                    }
+                }
+                if (!started) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+#endif
         const auto until = clk::now() + std::chrono::milliseconds(rng() % (stall ? 60 : 20));
         while (clk::now() < until) {
             if (threaded) {

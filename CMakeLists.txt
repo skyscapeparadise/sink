@@ -340,6 +340,9 @@ set(SOURCES
 # macOS Cocoa Menu Integration
 if(APPLE)
     list(APPEND SOURCES src/macos_menu.mm)
+elseif(WIN32)
+    # The same interface (macos_menu.h), for Windows.
+    list(APPEND SOURCES src/platform_win.cpp)
 endif()
 
 if(SINK_HAVE_FFMPEG)
@@ -372,6 +375,24 @@ if(NOT APPLE AND NOT WIN32)
     if(UTIL_LIBRARY)
         target_link_libraries(sink PRIVATE ${UTIL_LIBRARY})
     endif()
+endif()
+
+# Windows: the resources macOS keeps in sink.app/Contents/Resources go in a
+# `resources` folder beside sink.exe (see get_bundle_resource_path in
+# platform_win.cpp), so a build runs straight from the build directory.
+if(WIN32)
+    set(SINK_RESOURCE_FILES
+        backgrounds/sinkpool.mp4
+        fonts/MonaspaceNeon-Regular.otf
+        fonts/MonaSans-VariableFont.ttf
+        logos/sinklogo.svg
+        logos/rainlogo.svg)
+    list(TRANSFORM SINK_RESOURCE_FILES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+    add_custom_command(TARGET sink POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:sink>/resources/demo
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SINK_RESOURCE_FILES} $<TARGET_FILE_DIR:sink>/resources
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/demo/splash.dat
+                $<TARGET_FILE_DIR:sink>/resources/demo)
 endif()
 endif() # SINK_HAVE_FFMPEG
 
@@ -475,6 +496,9 @@ target_link_libraries(pane_lifetime_test PRIVATE
 # Several panes parsing at once on their reader threads while the test thread
 # acts as the main thread (docs/threading-plan.md, phase 5). For
 # -DSINK_TSAN=ON: finds state shared between panes without a lock.
+# Replays bytes through /bin/sh and cat in raw mode: POSIX only. ConPTY on
+# Windows 10 re-renders output, so an exact replay is not possible there.
+if(NOT WIN32)
 add_executable(concurrent_parse_test
     tests/test_concurrent_parse.cpp
     src/sync_output.cpp
@@ -500,6 +524,7 @@ target_link_libraries(concurrent_parse_test PRIVATE
 add_test(NAME concurrent_parse COMMAND concurrent_parse_test
          ${CMAKE_SOURCE_DIR}/bench/workloads ${CMAKE_SOURCE_DIR}/tests/fuzz/seeds 10)
 set_tests_properties(concurrent_parse PROPERTIES LABELS integration TIMEOUT 900)
+endif() # NOT WIN32
 
 add_test(NAME pane_lifetime COMMAND pane_lifetime_test)
 add_test(NAME pane_lifetime_threaded COMMAND pane_lifetime_test --threaded)

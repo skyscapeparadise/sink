@@ -19,7 +19,11 @@
 #include <cmath>
 #include <cctype>
 #include <mutex>
+#if defined(_WIN32)
+#include "win_util.hpp"
+#else
 #include <mach-o/dyld.h>
+#endif
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -72,6 +76,9 @@ static int64_t seek_cb(void* opaque, int64_t offset, int whence) {
 }
 
 static std::string get_executable_dir() {
+#if defined(_WIN32)
+    return win::executable_dir();
+#else
     char path[1024];
     uint32_t size = sizeof(path);
     if (_NSGetExecutablePath(path, &size) == 0) {
@@ -79,6 +86,7 @@ static std::string get_executable_dir() {
         return p.parent_path().string();
     }
     return ".";
+#endif
 }
 
 static std::string resolve_splash_path() {
@@ -88,7 +96,8 @@ static std::string resolve_splash_path() {
         exe_dir + "/demo/splash.dat",
         exe_dir + "/../demo/splash.dat",
         exe_dir + "/../../demo/splash.dat",
-        exe_dir + "/../Resources/demo/splash.dat"
+        exe_dir + "/../Resources/demo/splash.dat",
+        exe_dir + "/resources/demo/splash.dat"  // Windows (platform_win.cpp)
     };
 
     for (const auto& p : candidates) {
@@ -819,12 +828,12 @@ static void draw_drain(std::string& out, const std::vector<AsciiCell>& video, in
             } else {
                 // Below the surface: the video, bent sideways and brightened
                 // the nearer it is to the top of the water.
-                double near = std::max(0.0, 1.0 - (y - s) / 4.0);
-                int sx = x + static_cast<int>(std::lround(std::sin(0.7 * y + 0.3 * x + 6.0 * secs) * near));
+                double closeness = std::max(0.0, 1.0 - (y - s) / 4.0);
+                int sx = x + static_cast<int>(std::lround(std::sin(0.7 * y + 0.3 * x + 6.0 * secs) * closeness));
                 AsciiCell cell = video[static_cast<size_t>(y) * cols + std::clamp(sx, 0, cols - 1)];
                 static const int glow[3] = {200, 240, 255};
                 for (int c = 0; c < 3; ++c) {
-                    cell.fg[c] = static_cast<uint8_t>(cell.fg[c] + (glow[c] - cell.fg[c]) * 0.35 * near);
+                    cell.fg[c] = static_cast<uint8_t>(cell.fg[c] + (glow[c] - cell.fg[c]) * 0.35 * closeness);
                 }
                 append_cell(out, cell);
             }

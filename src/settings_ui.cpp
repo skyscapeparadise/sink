@@ -8,7 +8,7 @@
 #include <algorithm>
 #include <SDL3_image/SDL_image.h>
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)  // platform_win.cpp on Windows
 #include "macos_menu.h"
 #endif
 

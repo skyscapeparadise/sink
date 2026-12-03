@@ -6,14 +6,37 @@ extern "C" {
 #include <libavutil/imgutils.h>
 }
 
+// The platform's hardware decoder: VideoToolbox on macOS, D3D11VA on
+// Windows. Frames come back through av_hwframe_transfer_data either way.
+#if defined(_WIN32)
+static constexpr AVHWDeviceType kHwDevice = AV_HWDEVICE_TYPE_D3D11VA;
+static constexpr AVPixelFormat kHwPixelFormat = AV_PIX_FMT_D3D11;
+static constexpr const char* kHwName = "D3D11VA";
+#else
+static constexpr AVHWDeviceType kHwDevice = AV_HWDEVICE_TYPE_VIDEOTOOLBOX;
+static constexpr AVPixelFormat kHwPixelFormat = AV_PIX_FMT_VIDEOTOOLBOX;
+static constexpr const char* kHwName = "VideoToolbox";
+#endif
+
+// Codecs the hardware decoder takes (vendor/build_ffmpeg*.sh enables exactly
+// these hwaccels). Windows has no ProRes decoder in hardware, but does have
+// VP9 and AV1 on any recent GPU.
+static bool hw_decodes(AVCodecID id) {
+#if defined(_WIN32)
+    return id == AV_CODEC_ID_H264 || id == AV_CODEC_ID_HEVC || id == AV_CODEC_ID_VP9 || id == AV_CODEC_ID_AV1;
+#else
+    return id == AV_CODEC_ID_H264 || id == AV_CODEC_ID_HEVC || id == AV_CODEC_ID_PRORES;
+#endif
+}
+
 // Callback invoked by the FFmpeg codec context to select the hardware pixel format
 static enum AVPixelFormat get_hw_format(AVCodecContext* ctx, const enum AVPixelFormat* pix_fmts) {
     for (const enum AVPixelFormat* p = pix_fmts; *p != AV_PIX_FMT_NONE; p++) {
-        if (*p == AV_PIX_FMT_VIDEOTOOLBOX) {
+        if (*p == kHwPixelFormat) {
             return *p;
         }
     }
-    // Fall back to standard software format if VideoToolbox is not in the list
+    // Fall back to standard software format if the hardware one is not in the list
     return pix_fmts[0];
 }
 
@@ -75,20 +98,18 @@ bool VideoEngine::open_video(SDL_Renderer* renderer, const std::string& filepath
     // Only attempt hardware acceleration if dimensions are aligned to standard 8-pixel macroblock boundaries.
     // This avoids VideoToolbox failures on custom dimensions (e.g. 2400x1676).
     bool dims_aligned = (codec_params->width % 8 == 0) && (codec_params->height % 8 == 0);
-    bool is_hw_supported_codec = (codec_params->codec_id == AV_CODEC_ID_H264 || 
-                                  codec_params->codec_id == AV_CODEC_ID_HEVC || 
-                                  codec_params->codec_id == AV_CODEC_ID_PRORES);
+    bool is_hw_supported_codec = hw_decodes(codec_params->codec_id);
 
     if (dims_aligned && is_hw_supported_codec) {
         AVBufferRef* hw_device_ctx = nullptr;
-        int hw_ret = av_hwdevice_ctx_create(&hw_device_ctx, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nullptr, nullptr, 0);
+        int hw_ret = av_hwdevice_ctx_create(&hw_device_ctx, kHwDevice, nullptr, nullptr, 0);
         if (hw_ret >= 0) {
             codec_ctx_->hw_device_ctx = av_buffer_ref(hw_device_ctx);
             codec_ctx_->get_format = get_hw_format;
             av_buffer_unref(&hw_device_ctx);
-            std::cout << "Video Background: VideoToolbox hardware accelerated decoding enabled (HEVC/H.264/ProRes)." << std::endl;
+            std::cout << "Video Background: " << kHwName << " hardware accelerated decoding enabled." << std::endl;
         } else {
-            std::cout << "Video Background: VideoToolbox hardware device context creation failed. Using software decoding." << std::endl;
+            std::cout << "Video Background: " << kHwName << " hardware device context creation failed. Using software decoding." << std::endl;
         }
     } else {
         std::cout << "Video Background: Non-standard dimensions or unsupported codec for hardware. Using software decoding." << std::endl;
@@ -417,7 +438,7 @@ void VideoEngine::decode_loop() {
                 AVFrame* queued_frame = av_frame_alloc();
 
                 // If this is a hardware-accelerated frame, copy its YUV pixels back to CPU memory
-                if (frame->format == AV_PIX_FMT_VIDEOTOOLBOX) {
+                if (frame->format == kHwPixelFormat) {
                     AVFrame* hw_cpu_frame = av_frame_alloc();
                     
                     // Let av_hwframe_transfer_data allocate buffer matching the hardware's native format

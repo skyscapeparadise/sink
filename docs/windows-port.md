@@ -60,29 +60,42 @@ Done:
 - [x] Pictures through WIC (`picture.cpp`): JPEG, PNG, GIF, TIFF, BMP, plus
       HEIC/WebP/AVIF/JXL with the Store codecs; EXIF orientation applied.
 - [x] OSC 7 `file:///C:/...` paths.
-- [x] Unit tests: all six suites pass on Windows.
+- [x] FFmpeg 8.1.3, LGPL-2.1 and decode-only like macOS, built with MSVC in
+      MSYS2 (`vendor/build_ffmpeg_windows.sh`), with D3D11VA hardware
+      decoding for H.264, HEVC, VP9 and AV1, checked after configure.
+- [x] **`sink.exe` runs:** PowerShell at the prompt over the pool video,
+      decoded on the GPU; closing the window ends its shells.
+- [x] `platform_win.cpp`, the first Windows implementation of `macos_menu.h`:
+      the request flags, links (http/https/mailto only, as on macOS), full
+      screen, maximize/restore, and resources from `resources\` beside
+      `sink.exe`. Menus, tabs, the taskbar badge, printing and backdrops are
+      no-ops until the items below.
+- [x] Tests: the six unit suites, `pane_lifetime` (both modes) and
+      `pty_windows` pass. `prompt_editing_e2e` and `concurrent_parse` are
+      POSIX by design (forkpty; exact byte replay through `/bin/sh`) and
+      aren't built on Windows yet.
 
 Next, roughly in order:
 
-1. **FFmpeg on Windows (blocks `sink.exe` itself).** Its configure/make
-   build needs MSYS2 (and nasm). Build it LGPL and decode-only as on macOS,
-   with D3D11VA instead of VideoToolbox. Until then CMake skips the targets
-   that play video, `sink` among them.
-2. **Platform shell layer:** a Windows implementation of `macos_menu.h`'s
-   interface (menus, the `*_requested` flags, tabs, full screen, the
-   taskbar badge, opening URLs, printing). Ctrl shortcuts in place of Cmd.
+1. **Platform shell layer, the parts that need design:** sink-drawn tabs
+   (Windows has no native tabbed windows), what takes the menu bar's place
+   (a modern Windows app has none; a title-bar menu button, as in Windows
+   Terminal, is the likely answer), the taskbar badge (ITaskbarList3),
+   printing, and Ctrl shortcuts in place of Cmd.
+2. **Title bar:** dark when the theme is, then Mica (Windows 11) and
+   snap layouts. The window currently has Windows 10's default white one.
 3. **Shaders:** a single source for the background, CRT, hue shift and shader
    backgrounds, built for D3D12/Vulkan as well as Metal; user shaders through
    SPIRV-Cross's HLSL backend, which is already built.
 4. **Fonts:** DirectWrite in place of CoreText (`system_fonts.cpp`), for
    lookup by name and fallback.
-5. **Video:** D3D11VA decoding; HDR through SDL's scRGB swapchain.
+5. **Video:** zero-copy D3D11 frames to the GPU (they go through the CPU
+   today), and HDR through SDL's scRGB swapchain.
 6. **Shell integration:** PowerShell (prompt hooks for OSC 133 and OSC 7),
    cmd (PROMPT with escapes), Git Bash (the existing bash script, paths as
    `C:/...`), WSL (WSLENV to carry the variables in, `/mnt/c` paths, OSC 7
    paths that are Linux paths).
-7. **Window chrome:** Mica, dark title bar, snap layouts; frosted/clear
-   desktop backgrounds through DWM.
+7. **Backdrops:** frosted/clear desktop backgrounds through DWM.
 8. **sinkview:** a small console-subsystem `sinkview.exe` beside a GUI
    `sink.exe` (a GUI program can't write to the console it's started from).
 9. **Packaging and updates:** installer (MSIX or Inno Setup), code signing,
@@ -105,9 +118,13 @@ Next, roughly in order:
   `sinkview` has to ask the terminal (CSI 14/16 t) instead of the kernel.
 - **Hardening gaps under MSVC.** There's `/GS`, `/guard:cf`, `/CETCOMPAT` and ASLR,
   but no equivalent of `-ftrivial-auto-var-init=zero`, and STL bounds checks
-  (`_MSVC_STL_HARDENING`) need VS 17.14 (this machine has 17.10). Updating
-  Visual Studio closes the second gap; clang-cl would close both and also
-  restore `-falign-functions=64` for benchmarking.
+  (`_MSVC_STL_HARDENING`) need VS 17.14 (this machine has 17.10; the update
+  needs an administrator prompt approved). Updating Visual Studio closes the
+  second gap; clang-cl would close both and also restore
+  `-falign-functions=64` for benchmarking.
+- **Shell startup cost.** A process takes tens of milliseconds to start under
+  ConPTY (macOS: about one), which new tabs and splits will feel. Worth
+  measuring once tabs exist.
 - **Colour management for pictures.** WIC doesn't convert from an embedded
   profile on its own; Display P3 pictures look slightly washed out until
   `IWICColorTransform` is wired in.

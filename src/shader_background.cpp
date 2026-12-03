@@ -3,6 +3,9 @@
 #include "user_shader.hpp"
 
 #include <sys/stat.h>
+#if defined(_WIN32)
+#include "win_util.hpp"
+#endif
 
 #include <cmath>
 #include <cstring>
@@ -14,9 +17,18 @@
 namespace {
 
 int64_t mtime_of(const std::string& path) {
+#if defined(_WIN32)
+    // Through the wide-character API, so a non-ASCII path works.
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    if (!GetFileAttributesExW(win::widen(path).c_str(), GetFileExInfoStandard, &info)) return 0;
+    const int64_t ticks = (static_cast<int64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) |
+                          info.ftLastWriteTime.dwLowDateTime;
+    return ticks * 100;  // FILETIME counts 100ns
+#else
     struct stat st;
     if (stat(path.c_str(), &st) != 0) return 0;
     return static_cast<int64_t>(st.st_mtimespec.tv_sec) * 1000000000 + st.st_mtimespec.tv_nsec;
+#endif
 }
 
 } // namespace
@@ -129,7 +141,11 @@ void ShaderBackground::draw(SDL_Renderer* renderer, const Frame& f) {
     in.mouse[1] = f.mouse_y;
     const std::time_t now = std::time(nullptr);
     std::tm local;
+#if defined(_WIN32)
+    localtime_s(&local, &now);
+#else
     localtime_r(&now, &local);
+#endif
     in.date[0] = static_cast<float>(local.tm_year + 1900);
     in.date[1] = static_cast<float>(local.tm_mon);
     in.date[2] = static_cast<float>(local.tm_mday);
