@@ -230,6 +230,7 @@ void SettingsUI::set_paths(const std::string& bg_path, const std::string& font_p
     for (auto& btn : buttons_) {
         if (btn.id == BG_KIND_BTN) btn.label = kind;
         if (btn.id == 1) btn.label = select_label(kind);
+        if (btn.id == COLOR_RESET) btn.rect = color_reset_rect(kind);
     }
     // A kind with controls of its own has a row for them; the others don't,
     // and everything below moves up rather than leave a gap.
@@ -242,7 +243,24 @@ void SettingsUI::set_paths(const std::string& bg_path, const std::string& font_p
 
 bool SettingsUI::has_kind_row() const {
     const std::string kind = background_kind_label();
-    return kind == "video" || kind == "image" || kind == "color" || kind == "gradient" || kind == "frosted glass";
+    return kind == "video" || kind == "image" || kind == "color" || kind == "gradient" || kind == "clear" ||
+           kind == "frosted glass";
+}
+
+// The background color's reset button: the whole second row for a color
+// background; at its right end for the glass, where frosted glass's
+// roughness slider has the left.
+SDL_FRect SettingsUI::color_reset_rect(const std::string& kind) {
+    if (kind == "clear" || kind == "frosted glass") return {324.0f, 164.0f, 152.0f, 28.0f};
+    return {24.0f, 164.0f, 250.0f, 28.0f};
+}
+
+// The kinds the background color shows in: as the color itself, or as the
+// tint over the desktop with the glass (the color covering glass.tint of
+// it). A black tint just dims the desktop.
+bool SettingsUI::uses_background_color() const {
+    const std::string kind = background_kind_label();
+    return kind == "color" || kind == "clear" || kind == "frosted glass";
 }
 
 void SettingsUI::set_shader_file(const std::string& path) {
@@ -298,7 +316,7 @@ bool SettingsUI::shown(int id) const {
     // the built-in one), images and shaders.
     if (id == 1) return kind == "video" || kind == "image" || kind == "shader";
     if (id == FIT_BTN) return fit_applies();  // only videos and images have a shape to fit
-    if (id == COLOR_SWATCH || id == COLOR_RESET) return color;
+    if (id == COLOR_SWATCH || id == COLOR_RESET) return uses_background_color();
     if (id >= GRADIENT_STOP && id < GRADIENT_STOP + 8) {
         return gradient && id - GRADIENT_STOP < static_cast<int>(gradient_stops_.size());
     }
@@ -710,7 +728,10 @@ void SettingsUI::init_layout() {
     // The background card's second row: what the kind has to set.
     button(FIT_BTN, "fit: " + background_fit_, 24.0f, 164.0f, 250.0f);
     button(COLOR_SWATCH, "", 159.0f, 128.0f, 28.0f);
-    button(COLOR_RESET, "use theme's color", 24.0f, 164.0f, 250.0f);
+    {
+        const SDL_FRect r = color_reset_rect(background_kind_label());
+        button(COLOR_RESET, "use theme's color", r.x, r.y, r.w);
+    }
     for (int i = 0; i < 8; ++i) button(GRADIENT_STOP + i, "", 159.0f + i * 34.0f, 128.0f, 28.0f);
     button(GRADIENT_REMOVE, "-", 431.0f, 128.0f, 20.0f);
     button(GRADIENT_ADD, "+", 456.0f, 128.0f, 20.0f);
@@ -1164,12 +1185,14 @@ void SettingsUI::render() {
                         : std::string("the desktop, through glass");
     // Beside the file button when there is one, else in its place.
     float bg_value_x = (shown(1) ? 284.0f : 159.0f) * scale;
-    if (kind == "color") {
-        // Beside the swatch: its hex, and whose color it is.
+    if (uses_background_color()) {
+        // Beside the swatch: its hex, and whose color it is -- over glass,
+        // what it tints.
         char hex[8];
         auto byte = [](float v) { return static_cast<int>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
         std::snprintf(hex, sizeof(hex), "#%02x%02x%02x", byte(bg_color_.r), byte(bg_color_.g), byte(bg_color_.b));
         bg_disp = std::string(hex) + (bg_color_custom_ ? "" : "  (the theme's)");
+        if (kind == "clear" || kind == "frosted glass") bg_disp = "tint " + bg_disp;
         bg_value_x = 197.0f * scale;
     }
     if (kind != "gradient") {

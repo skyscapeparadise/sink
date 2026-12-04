@@ -170,7 +170,7 @@ backgrounds don't have to be videos. pick one from the type button in settings, 
 - `shader` runs your own GLSL shader (see below)
 - `color` fills the window with the theme's background color, or one you pick in settings
 - `gradient` blends from the theme's background toward its blue, or through up to 8 colors of your own at any angle. settings has a swatch for each color (click one for the color picker), - and + to remove and add them, and the angle (click to turn it 45 degrees, scroll over it for finer steps)
-- `clear` and `frosted glass` show your desktop through the window, as is or blurred. how blurred is frosted glass's roughness, a slider in settings
+- `clear` and `frosted glass` show your desktop through the window, as is or blurred, tinted with the background color: the theme's, or one you pick in settings (black just dims the desktop; a color tints it). how much of the desktop the tint covers is `glass.tint`, and how blurred frosted glass is its roughness, a slider in settings
 
 your videos and pictures stretch to fill the window by default (pool always does). the fit button in settings (or `background_fit`) switches to `fill`, which keeps their proportions and crops the edges, or `fit`, which shows all of it with the theme's background around it.
 
@@ -206,7 +206,7 @@ background = "frosted glass"
 
 [presets.see-through.glass]
 roughness = 0.5                  # how blurred: 0 hardly, 1 very
-tint = 0.3                       # how much of the theme's background lies over the glass
+tint = 0.3                       # how much of the background color lies over the glass
 ```
 
 exposure and hue shift work on videos, images, shaders and the gel. color and gradient backgrounds show exactly the colors you pick, so the sliders grey out for those (and for the glass ones, which show your desktop).

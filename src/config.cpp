@@ -171,9 +171,9 @@ const std::vector<KeyInfo>& keys() {
           "For frosted glass: how blurred the desktop behind it is, from 0 "
           "(hardly at all) to 1 (very)." },
         { "glass.tint", Scope::Preset, KeyType::Float, 0.3, 0, 1, {},
-          "For the clear and glass backgrounds: how much of the theme's "
-          "background color is laid over them, so text stays readable. 0 is "
-          "none." },
+          "For the clear and glass backgrounds: how much of the background "
+          "color (the theme's, or colors.background) is laid over them, so "
+          "text stays readable. 0 is none." },
     };
     return k;
 }
