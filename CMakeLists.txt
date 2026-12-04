@@ -343,6 +343,7 @@ set(SOURCES
     src/prompt_editing.cpp
     src/ansi_parser.cpp
     src/video_engine.cpp
+    src/hlg_video.cpp
     src/settings_ui.cpp
     src/sink_demo.cpp
     src/config.cpp
@@ -705,6 +706,7 @@ add_executable(render_bench
     src/shader_background.cpp
     src/gpu_shader.cpp
     src/video_engine.cpp
+    src/hlg_video.cpp
 )
 target_include_directories(render_bench PRIVATE src)
 target_link_libraries(render_bench PRIVATE

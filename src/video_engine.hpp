@@ -8,6 +8,8 @@
 #include <atomic>
 #include <vector>
 
+#include "hlg_video.hpp"
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -35,6 +37,8 @@ public:
 
     SDL_Texture* get_texture() const { return texture_; }
     bool is_hdr() const { return is_hdr_; }
+    // For an HLG video, what draws the texture (see hlg_video.hpp); else null.
+    HlgVideo* hlg() { return hlg_active_ ? &hlg_ : nullptr; }
     bool has_rendered_first_frame() const { return first_frame_rendered_; }
 
     int get_width() const { return width_; }
@@ -61,6 +65,11 @@ private:
     // being told it was PQ/HLG with 4x headroom -- stretching 256 levels over
     // a range meant for 1024 and banding the result.
     bool use_p010_ = false;
+
+    // HLG needs sink's own decoding: SDL decodes all P010 as PQ.
+    bool is_hlg_ = false;
+    HlgVideo hlg_;
+    bool hlg_active_ = false;
 
     // Asynchronous decoding thread
     std::thread decode_thread_;

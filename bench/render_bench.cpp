@@ -317,7 +317,7 @@ void draw_frame(Gfx& g, const Scene& s, std::vector<Pane>& panes, float t) {
         g.user_shader.draw(ren, f);
     } else if (s.backdrop == Backdrop::Video) {
         g.video.update_frame(ren, kDt);
-        if (SDL_Texture* tex = g.video.get_texture()) g.hue.draw(ren, tex, hue_degrees, exposure, s.crt, nullptr, nullptr);
+        if (SDL_Texture* tex = g.video.get_texture()) g.hue.draw(ren, tex, hue_degrees, exposure, s.crt, nullptr, nullptr, g.video.hlg());
     }
 
     for (size_t i = 0; i < panes.size(); ++i) {

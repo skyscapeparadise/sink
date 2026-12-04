@@ -2,6 +2,8 @@
 
 #include <SDL3/SDL.h>
 
+class HlgVideo;
+
 // Per-pixel video-background-only color effects -- hue rotation and an
 // NTSC-composite-style chroma bleed -- applied via a custom GPU fragment
 // shader, using SDL3's SDL_GPURenderState API (3.4.0+). This is the one
@@ -41,8 +43,9 @@ public:
     // shader as a second pass on that already-RGB result.
     // `src`, when given, is the part of `source` to draw; `dst`, where on
     // the target to draw it. Without them, all of it fills the target.
+    // `hlg`, for an HLG video, draws `source` instead of SDL (hlg_video.hpp).
     void draw(SDL_Renderer* renderer, SDL_Texture* source, float hue_degrees, float color_scale, bool ntsc_enabled,
-              const SDL_FRect* src = nullptr, const SDL_FRect* dst = nullptr);
+              const SDL_FRect* src = nullptr, const SDL_FRect* dst = nullptr, HlgVideo* hlg = nullptr);
 
 private:
     SDL_GPUDevice* device_ = nullptr; // borrowed from the renderer, not owned

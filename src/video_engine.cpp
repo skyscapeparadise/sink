@@ -156,6 +156,7 @@ bool VideoEngine::open_video(SDL_Renderer* renderer, const std::string& filepath
                 )
             );
             std::cout << "Video Background: Custom HLG colorspace mapped successfully." << std::endl;
+            is_hlg_ = true;
         } else {
             if (codec_ctx_->color_range == AVCOL_RANGE_JPEG) {
                 sdl_colorspace = SDL_COLORSPACE_BT2020_FULL;
@@ -203,7 +204,10 @@ bool VideoEngine::open_video(SDL_Renderer* renderer, const std::string& filepath
     if (is_hdr_) {
         // Calibrate diffuse white point to 250.0f to deepen shadow curves and contrast
         SDL_SetFloatProperty(props, SDL_PROP_TEXTURE_CREATE_SDR_WHITE_POINT_FLOAT, 250.0f);
-        SDL_SetFloatProperty(props, SDL_PROP_TEXTURE_CREATE_HDR_HEADROOM_FLOAT, 4.0f);
+        // HLG's peak over its reference white, which hlg_video.cpp's shader
+        // works to; PQ keeps the 4x it was tuned with.
+        SDL_SetFloatProperty(props, SDL_PROP_TEXTURE_CREATE_HDR_HEADROOM_FLOAT,
+                             is_hlg_ && use_p010_ ? HlgVideo::kHeadroom : 4.0f);
     }
     
     texture_ = SDL_CreateTextureWithProperties(renderer, props);
@@ -229,6 +233,9 @@ bool VideoEngine::open_video(SDL_Renderer* renderer, const std::string& filepath
         texture_ = SDL_CreateTextureWithProperties(renderer, props);
         SDL_DestroyProperties(props);
     }
+    if (texture_ && is_hlg_ && use_p010_) {
+        hlg_active_ = hlg_.init(renderer, texture_, codec_ctx_->color_range == AVCOL_RANGE_JPEG);
+    }
     if (texture_) {
         std::cout << "Video Background: texture format "
                   << (use_p010_ ? "P010 (10-bit)" : "IYUV (8-bit)") << std::endl;
@@ -248,6 +255,9 @@ bool VideoEngine::open_video(SDL_Renderer* renderer, const std::string& filepath
 void VideoEngine::close_video() {
     stop();
     first_frame_rendered_ = false;
+    hlg_.cleanup();
+    hlg_active_ = false;
+    is_hlg_ = false;
     if (texture_) {
         SDL_DestroyTexture(texture_);
         texture_ = nullptr;

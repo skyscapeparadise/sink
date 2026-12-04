@@ -1,5 +1,6 @@
 #include "hue_shift.hpp"
 #include "gpu_shader.hpp"
+#include "hlg_video.hpp"
 #include <iostream>
 #include <cstring>
 #include <string>
@@ -18,6 +19,7 @@ layout(set = 3, binding = 0) uniform HueUniforms {
     float hue_degrees;
     float ntsc_enabled;
     float linear_mode;
+    float sdr_white;     // gpu_shader::target_sdr_white
 } u;
 
 vec3 toStylizeSpace(vec3 c, float linear_mode) {
@@ -65,7 +67,7 @@ void main() {
         vec3(0.072 - cosA*0.072 + sinA*0.928, 0.072 - cosA*0.072 - sinA*0.283, 0.072 + cosA*0.928 + sinA*0.072));
 
     vec3 rotated = clamp(m * base, 0.0, 1.0);
-    o_color = vec4(fromStylizeSpace(rotated, u.linear_mode), c.a);
+    o_color = vec4(fromStylizeSpace(rotated, u.linear_mode) * u.sdr_white, c.a);
 }
 )GLSL";
 #else
@@ -300,11 +302,11 @@ void HueShiftEffect::ensure_intermediate(SDL_Renderer* renderer, int w, int h) {
 }
 
 void HueShiftEffect::draw(SDL_Renderer* renderer, SDL_Texture* source, float hue_degrees, float color_scale, bool ntsc_enabled,
-                          const SDL_FRect* src, const SDL_FRect* dst) {
+                          const SDL_FRect* src, const SDL_FRect* dst, HlgVideo* hlg) {
     bool need_shader = state_ && (hue_degrees != 0.0f || ntsc_enabled);
     if (!need_shader) {
         SDL_SetRenderColorScale(renderer, color_scale);
-        SDL_RenderTexture(renderer, source, src, dst);
+        HlgVideo::render(hlg, renderer, source, src, dst);
         SDL_SetRenderColorScale(renderer, 1.0f);
         return;
     }
@@ -319,7 +321,7 @@ void HueShiftEffect::draw(SDL_Renderer* renderer, SDL_Texture* source, float hue
         // to a plain draw rather than dropping the frame or (worse) running
         // the shader directly on `source`, which may be a YUV texture.
         SDL_SetRenderColorScale(renderer, color_scale);
-        SDL_RenderTexture(renderer, source, src, dst);
+        HlgVideo::render(hlg, renderer, source, src, dst);
         SDL_SetRenderColorScale(renderer, 1.0f);
         return;
     }
@@ -334,13 +336,15 @@ void HueShiftEffect::draw(SDL_Renderer* renderer, SDL_Texture* source, float hue
         SDL_RenderClear(renderer);
     }
     SDL_SetRenderColorScale(renderer, color_scale);
-    SDL_RenderTexture(renderer, source, src, dst);
+    HlgVideo::render(hlg, renderer, source, src, dst);
     SDL_SetRenderColorScale(renderer, 1.0f);
 
     // Pass 2: NTSC chroma bleed (if enabled) then hue-rotate the now-RGB
     // intermediate onto the real target.
     SDL_SetRenderTarget(renderer, real_target);
-    float uniforms[3] = { hue_degrees, ntsc_enabled ? 1.0f : 0.0f, linear_colorspace_ ? 1.0f : 0.0f };
+    // The fourth, SDR white, only the GLSL shader reads: on a Mac it's 1.
+    float uniforms[4] = { hue_degrees, ntsc_enabled ? 1.0f : 0.0f, linear_colorspace_ ? 1.0f : 0.0f,
+                          gpu_shader::target_sdr_white(renderer) };
     SDL_SetGPURenderStateFragmentUniforms(state_, 0, uniforms, sizeof(uniforms));
     SDL_SetGPURenderState(renderer, state_);
     SDL_RenderTexture(renderer, intermediate_, nullptr, nullptr);

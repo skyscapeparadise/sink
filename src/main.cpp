@@ -526,7 +526,8 @@ static SDL_FColor premultiplied_tint(SDL_Renderer* renderer, SDL_Window* window,
 // background_fit says: stretched to the window; filling it in proportion,
 // centered and cropped; or all of it in proportion, centered, with the
 // theme's background (already drawn) showing around it.
-static void draw_fitted_background(TerminalWindow* tw, SDL_Texture* tex, int out_w, int out_h) {
+static void draw_fitted_background(TerminalWindow* tw, SDL_Texture* tex, int out_w, int out_h,
+                                   HlgVideo* hlg = nullptr) {
     float w = 0.0f, h = 0.0f;
     SDL_GetTextureSize(tex, &w, &h);
     if (w <= 0.0f || h <= 0.0f || out_w <= 0 || out_h <= 0) return;
@@ -546,7 +547,7 @@ static void draw_fitted_background(TerminalWindow* tw, SDL_Texture* tex, int out
         dst = { (ow - w * scale) / 2.0f, (oh - h * scale) / 2.0f, w * scale, h * scale };
         dst_p = &dst;
     }
-    tw->hue_shift.draw(tw->renderer, tex, tw->hue_shift_degrees, tw->exposure, tw->crt_mode_enabled, src_p, dst_p);
+    tw->hue_shift.draw(tw->renderer, tex, tw->hue_shift_degrees, tw->exposure, tw->crt_mode_enabled, src_p, dst_p, hlg);
 }
 
 static SDL_FColor mix_color(const SDL_FColor& a, const SDL_FColor& b, float t) {
@@ -4474,7 +4475,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             tw->video_engine.update_frame(tw->renderer, dt);
             SDL_Texture* frame_tex = tw->video_engine.get_texture();
             if (frame_tex) {
-                draw_fitted_background(tw, frame_tex, draw_w, draw_h);
+                draw_fitted_background(tw, frame_tex, draw_w, draw_h, tw->video_engine.hlg());
             }
         }
 
