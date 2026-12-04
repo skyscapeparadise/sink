@@ -149,6 +149,7 @@ void ShaderBackground::draw(SDL_Renderer* renderer, const Frame& f) {
     in.exposure = f.exposure;
     in.hue_degrees = f.hue_degrees;
     in.linear_output = linear_colorspace_ ? 1.0f : 0.0f;
+    in.sdr_white = gpu_shader::target_sdr_white(renderer);
 
     SDL_SetGPURenderStateFragmentUniforms(state_, 0, &in, sizeof(in));
     SDL_SetGPURenderState(renderer, state_);

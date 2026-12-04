@@ -19,6 +19,7 @@ layout(set = 3, binding = 0) uniform CRTUniforms {
     vec2 resolution;    // the window, in pixels
     float linear_mode;  // 1 with hdr console's linear target
     float scale;        // pixels per point
+    float sdr_white;    // gpu_shader::target_sdr_white
 } u;
 
 vec3 toStylizeSpace(vec3 c, float linear_mode) {
@@ -83,7 +84,7 @@ void main() {
     color += glow * 0.8;
 
     float through = (1.0 - base.a) * scan * vignette;
-    o_color = vec4(fromStylizeSpace(clamp(color, 0.0, 1.0), u.linear_mode), 1.0 - through);
+    o_color = vec4(fromStylizeSpace(clamp(color, 0.0, 1.0), u.linear_mode) * u.sdr_white, 1.0 - through);
 }
 )GLSL";
 #else
@@ -393,11 +394,13 @@ void CrtShaderEffect::end_scene(SDL_Renderer* renderer) {
 #else
     const float density = window ? SDL_GetWindowPixelDensity(window) : 1.0f;
 #endif
-    struct { float w, h, linear_mode, scale; } uniforms = {
+    // SDR white only the GLSL shader reads: on a Mac it's 1.
+    struct { float w, h, linear_mode, scale, sdr_white; } uniforms = {
         static_cast<float>(intermediate_w_),
         static_cast<float>(intermediate_h_),
         linear_colorspace_ ? 1.0f : 0.0f,
-        density > 0.0f ? density : 1.0f
+        density > 0.0f ? density : 1.0f,
+        gpu_shader::target_sdr_white(renderer)
     };
     SDL_SetGPURenderStateFragmentUniforms(state_, 0, &uniforms, sizeof(uniforms));
     SDL_SetGPURenderState(renderer, state_);

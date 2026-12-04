@@ -67,7 +67,8 @@ struct Inputs {
     float exposure;       // sink's: brightness scale, as for video
     float hue_degrees;    // sink's: hue rotation, as for video
     float linear_output;  // sink's: 1 when the target is linear (hdr text)
-    float pad[2];
+    float sdr_white;      // sink's: gpu_shader::target_sdr_white
+    float pad;
 };
 
 } // namespace user_shader

@@ -41,7 +41,7 @@ layout(set = 3, binding = 0) uniform SinkInputs {
     float sink_exposure;
     float sink_hue;
     float sink_linear;
-    float sink_pad0;
+    float sink_sdr_white;
     float sink_pad1;
 };
 const float iSampleRate = 44100.0;
@@ -49,7 +49,8 @@ const float iSampleRate = 44100.0;
 
 // Comes after it: runs the user's mainImage, then gives the result the
 // exposure and hue shift every background gets (the same matrix as
-// background_shader.cpp's), and converts it for a linear target.
+// background_shader.cpp's), and converts it for a linear target, at the
+// target's SDR white (gpu_shader::target_sdr_white).
 const char* kEpilogue = R"(
 void main() {
     vec4 color = vec4(0.0, 0.0, 0.0, 1.0);
@@ -63,6 +64,7 @@ void main() {
         vec3(0.072 - c*0.072 + s*0.928, 0.072 - c*0.072 - s*0.283, 0.072 + c*0.928 + s*0.072));
     col = clamp(hue * col, 0.0, 1.0) * sink_exposure;
     if (sink_linear > 0.5) col = pow(col, vec3(2.2));
+    col *= sink_sdr_white;
     // Times the white texture SDL draws with, so the sampler it binds is
     // one the shader has, and SDL's vertex color (opaque white), so
     // Direct3D finds both of the vertex shader's outputs read.

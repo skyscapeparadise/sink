@@ -236,6 +236,18 @@ Done:
       (`windows/installer/wizard.png`: the frame at 0 s, full height, from
       the middle, with the lane lines running off), resampled for each
       display scale.
+- [x] **HDR** on an HDR display, measured through desktop duplication. HDR
+      text never had SDL's scRGB swapchain on Windows: SDL asked the 8-bit
+      one whether it could present scRGB, which it never can
+      (`vendor/patches/sdl3-d3d12-scrgb-swapchain.patch`). With it, three
+      things showed: sink's own shaders (hue shift, CRT, the gel and
+      gradient, user shaders) came out at a third of the brightness, since
+      SDR white is 3 in scRGB at 240 nits and only SDL's drawing was scaled
+      for it (`gpu_shader::target_sdr_white`); HLG videos were decoded as
+      PQ by SDL, which has no HLG, peaking near 150 in scRGB, so they draw
+      through sink's own shader now (`src/hlg_video.cpp`); and the glass
+      tint wanted premultiplying in linear light. All three are shared with
+      the Mac, where SDR white is always 1 and only the HLG fix shows.
 
 Next, roughly in order:
 
@@ -243,7 +255,7 @@ Next, roughly in order:
    frosted glass and Mica behind the title bar ("title_bar", macOS's
    vibrancy), where Windows 11 has them. Needs testing on Windows 11.
 2. **Video:** zero-copy D3D11 frames to the GPU (they go through the CPU
-   today), and HDR through SDL's scRGB swapchain.
+   today).
 3. **macOS on the shared shaders:** time SPIRV-Cross's Metal against the
    hand-written shaders on a Mac, and drop the hand-written ones if it keeps
    up.

@@ -31,7 +31,8 @@ layout(set = 3, binding = 0) uniform BgUniforms {
     float linear_mode;  // 1 when the target is linear (hdr text)
     float exposure;
     float hue;          // degrees
-    float pad0, pad1, pad2;
+    float sdr_white;    // gpu_shader::target_sdr_white
+    float pad1, pad2;
     vec4 colors[8];     // sRGB
 } u;
 
@@ -152,6 +153,7 @@ void main() {
     float dither = (hash12(frag) + hash12(frag.yx + 7.0) - 1.0) / 255.0;
     col = clamp(col + dither, 0.0, 1.0);
     if (u.linear_mode > 0.5) col = pow(col, vec3(2.2));
+    col *= u.sdr_white;
     // SDL's vertex color is opaque white here. Read anyway, so Direct3D
     // finds both of the vertex shader's outputs read (user_shader.cpp).
     o_color = vec4(col, v_color.a);
@@ -182,7 +184,8 @@ struct BgUniforms {
     float linear_mode;  // 1 when the target is linear (hdr text)
     float exposure;
     float hue;          // degrees
-    float pad0, pad1, pad2;
+    float sdr_white;    // gpu_shader::target_sdr_white
+    float pad1, pad2;
     float4 colors[8];   // sRGB
 };
 
@@ -322,7 +325,8 @@ fragment main0_out main0(main0_in in [[stage_in]],
 struct Uniforms {
     float size[2];
     float time, mode, angle, count, linear_mode, exposure, hue;
-    float pad[3];
+    float sdr_white;  // only the GLSL shader reads it: on a Mac it's 1
+    float pad[2];
     float colors[8][4];
 };
 static_assert(sizeof(Uniforms) == 48 + 128, "must match BgUniforms in the shader");
@@ -439,6 +443,7 @@ void BackgroundShader::draw(SDL_Renderer* renderer, const Params& p) {
     u.linear_mode = linear_colorspace_ ? 1.0f : 0.0f;
     u.exposure = p.exposure;
     u.hue = p.hue_degrees;
+    u.sdr_white = gpu_shader::target_sdr_white(renderer);
     for (int i = 0; i < 8; ++i) {
         u.colors[i][0] = p.colors[i].r;
         u.colors[i][1] = p.colors[i].g;

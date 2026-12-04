@@ -131,6 +131,13 @@ SDL_GPUShader* make(SDL_GPUDevice* device, const Code& code, Uint32 num_samplers
 
 } // namespace
 
+float target_sdr_white(SDL_Renderer* renderer) {
+    if (SDL_Texture* target = SDL_GetRenderTarget(renderer)) {
+        return SDL_GetFloatProperty(SDL_GetTextureProperties(target), SDL_PROP_TEXTURE_SDR_WHITE_POINT_FLOAT, 1.0f);
+    }
+    return SDL_GetFloatProperty(SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_SDR_WHITE_POINT_FLOAT, 1.0f);
+}
+
 SDL_GPUShader* create_fragment(SDL_GPUDevice* device, const std::vector<uint32_t>& spirv, Uint32 num_samplers,
                                Uint32 num_uniform_buffers, std::string* error) {
     if (!device) {

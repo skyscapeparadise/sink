@@ -24,4 +24,13 @@ SDL_GPUShader* create_fragment(SDL_GPUDevice* device, const std::vector<uint32_t
 SDL_GPUShader* create_fragment_from_glsl(SDL_GPUDevice* device, const char* glsl, const char* name,
                                          Uint32 num_samplers, Uint32 num_uniform_buffers, std::string* error);
 
+// What SDR white is in the current render target, which sink's shaders scale
+// their output by, as SDL does its own drawing. It's 1 except where the target
+// is a window with HDR text on a Windows HDR display: there SDL works in
+// scRGB, where 1 is 80 nits and SDR white is the user's SDR brightness, 3
+// for 240 nits. (On a Mac it's always 1.) A custom shader doesn't get SDL's
+// scaling, so without this everything sink drew itself there came out at a
+// third of the brightness. Effects' own intermediate textures are 1.
+float target_sdr_white(SDL_Renderer* renderer);
+
 } // namespace gpu_shader
