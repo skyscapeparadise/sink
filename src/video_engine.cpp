@@ -6,8 +6,10 @@ extern "C" {
 #include <libavutil/imgutils.h>
 }
 
-// The platform's hardware decoder: VideoToolbox on macOS, D3D11VA on
-// Windows. Frames come back through av_hwframe_transfer_data either way.
+// The platform's hardware decoder for frames that go through the CPU:
+// VideoToolbox on macOS, D3D11VA on Windows, returned by
+// av_hwframe_transfer_data. On Windows, D3D12VA (video_d3d12.hpp) comes first
+// and keeps frames on the GPU; D3D11VA is what's left when it can't.
 #if defined(_WIN32)
 static constexpr AVHWDeviceType kHwDevice = AV_HWDEVICE_TYPE_D3D11VA;
 static constexpr AVPixelFormat kHwPixelFormat = AV_PIX_FMT_D3D11;
@@ -39,6 +41,29 @@ static enum AVPixelFormat get_hw_format(AVCodecContext* ctx, const enum AVPixelF
     // Fall back to standard software format if the hardware one is not in the list
     return pix_fmts[0];
 }
+
+#if defined(_WIN32)
+// The same, for D3D12VA (frames on the renderer's device: video_d3d12.hpp).
+static enum AVPixelFormat get_d3d12_format(AVCodecContext*, const enum AVPixelFormat* pix_fmts) {
+    for (const enum AVPixelFormat* p = pix_fmts; *p != AV_PIX_FMT_NONE; p++) {
+        if (*p == AV_PIX_FMT_D3D12) return *p;
+    }
+    return pix_fmts[0];
+}
+
+// Whether this FFmpeg can decode `codec` with D3D12VA. Without it the codec
+// would fall to software, so D3D11VA is used instead.
+static bool d3d12_decodes(const AVCodec* codec) {
+    for (int i = 0;; ++i) {
+        const AVCodecHWConfig* config = avcodec_get_hw_config(codec, i);
+        if (!config) return false;
+        if (config->device_type == AV_HWDEVICE_TYPE_D3D12VA &&
+            (config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)) {
+            return true;
+        }
+    }
+}
+#endif
 
 VideoEngine::VideoEngine() {}
 
@@ -100,6 +125,29 @@ bool VideoEngine::open_video(SDL_Renderer* renderer, const std::string& filepath
     bool dims_aligned = (codec_params->width % 8 == 0) && (codec_params->height % 8 == 0);
     bool is_hw_supported_codec = hw_decodes(codec_params->codec_id);
 
+    gpu_frames_ = false;
+    use_nv12_ = false;
+    max_queue_size_ = 10;
+#if defined(_WIN32)
+    // Decoded on the renderer's own device, and copied to the texture there.
+    if (dims_aligned && is_hw_supported_codec && d3d12_decodes(codec) &&
+        d3d12_.init(renderer)) {
+        if (AVBufferRef* device = d3d12_.make_hw_device()) {
+            codec_ctx_->hw_device_ctx = device;
+            codec_ctx_->get_format = get_d3d12_format;
+            // Frames are held in the queue and while being copied, out of
+            // the decoder's pool; at 4K each is 12 to 25 MB of video memory.
+            max_queue_size_ = 4;
+            codec_ctx_->extra_hw_frames = static_cast<int>(max_queue_size_) + 4;
+            gpu_frames_ = true;
+            std::cout << "Video Background: D3D12VA decoding, frames kept on the GPU." << std::endl;
+        } else {
+            d3d12_.cleanup();
+        }
+    }
+    if (gpu_frames_) {
+    } else
+#endif
     if (dims_aligned && is_hw_supported_codec) {
         AVBufferRef* hw_device_ctx = nullptr;
         int hw_ret = av_hwdevice_ctx_create(&hw_device_ctx, kHwDevice, nullptr, nullptr, 0);
@@ -191,6 +239,7 @@ bool VideoEngine::open_video(SDL_Renderer* renderer, const std::string& filepath
                               : static_cast<AVPixelFormat>(codec_params->format);
     const AVPixFmtDescriptor* pix_desc = av_pix_fmt_desc_get(src_pix);
     use_p010_ = (pix_desc != nullptr && pix_desc->comp[0].depth > 8);
+    use_nv12_ = gpu_frames_ && !use_p010_;
 
     // Create SDL streaming texture using SDL Properties API to support color management
     SDL_PropertiesID props = SDL_CreateProperties();
@@ -198,7 +247,7 @@ bool VideoEngine::open_video(SDL_Renderer* renderer, const std::string& filepath
     SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, width_);
     SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, height_);
     SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER,
-                          use_p010_ ? SDL_PIXELFORMAT_P010 : SDL_PIXELFORMAT_IYUV);
+                          use_p010_ ? SDL_PIXELFORMAT_P010 : use_nv12_ ? SDL_PIXELFORMAT_NV12 : SDL_PIXELFORMAT_IYUV);
     SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, sdl_colorspace);
     
     if (is_hdr_) {
@@ -216,10 +265,12 @@ bool VideoEngine::open_video(SDL_Renderer* renderer, const std::string& filepath
     // Not every renderer backend accepts P010. Fall back to 8-bit rather than
     // losing the background entirely -- the result is what shipped before this
     // change, so the fallback is no worse than the old behaviour.
-    if (!texture_ && use_p010_) {
+    if (!texture_ && (use_p010_ || use_nv12_)) {
         std::cerr << "Video Background: P010 texture unsupported (" << SDL_GetError()
                   << "), falling back to 8-bit YUV" << std::endl;
         use_p010_ = false;
+        use_nv12_ = false;
+        gpu_frames_ = false;  // the copy needs the decoder's two planes; frames go through the CPU
         props = SDL_CreateProperties();
         SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
         SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, width_);
@@ -238,7 +289,7 @@ bool VideoEngine::open_video(SDL_Renderer* renderer, const std::string& filepath
     }
     if (texture_) {
         std::cout << "Video Background: texture format "
-                  << (use_p010_ ? "P010 (10-bit)" : "IYUV (8-bit)") << std::endl;
+                  << (use_p010_ ? "P010 (10-bit)" : use_nv12_ ? "NV12 (8-bit)" : "IYUV (8-bit)") << std::endl;
     }
 
     if (!texture_) {
@@ -254,6 +305,9 @@ bool VideoEngine::open_video(SDL_Renderer* renderer, const std::string& filepath
 
 void VideoEngine::close_video() {
     stop();
+#if defined(_WIN32)
+    d3d12_.cleanup();  // copies in flight finish before the texture goes
+#endif
     first_frame_rendered_ = false;
     hlg_.cleanup();
     hlg_active_ = false;
@@ -340,10 +394,21 @@ void VideoEngine::update_frame(SDL_Renderer* renderer, float dt) {
         }
     }
 
+#if defined(_WIN32)
+    // A frame still on the GPU: copied there, and held until it has been.
+    if (frame_to_upload && frame_to_upload->format == AV_PIX_FMT_D3D12) {
+        if (d3d12_.copy(frame_to_upload, texture_, width_, height_)) {
+            first_frame_rendered_ = true;
+        } else {
+            av_frame_free(&frame_to_upload);
+        }
+        return;
+    }
+#endif
     if (frame_to_upload) {
         // Upload planes directly to the texture (GPU handles YUV -> RGB).
-        // P010 is semi-planar: Y plus a single interleaved UV plane.
-        if (use_p010_) {
+        // P010 and NV12 are semi-planar: Y plus a single interleaved UV plane.
+        if (use_p010_ || use_nv12_) {
             SDL_UpdateNVTexture(
                 texture_,
                 nullptr,
@@ -381,7 +446,7 @@ void VideoEngine::decode_loop() {
     // Whatever the texture was created as. On the hardware path with 10-bit
     // input this matches what av_hwframe_transfer_data already produces, so
     // the swscale pass below is skipped entirely.
-    const AVPixelFormat target_fmt = use_p010_ ? AV_PIX_FMT_P010 : AV_PIX_FMT_YUV420P;
+    const AVPixelFormat target_fmt = use_p010_ ? AV_PIX_FMT_P010 : use_nv12_ ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P;
 
     while (running_) {
         // Cap frame queue size to prevent excessive memory usage
@@ -447,8 +512,16 @@ void VideoEngine::decode_loop() {
 
                 AVFrame* queued_frame = av_frame_alloc();
 
+                // A frame on the GPU that stays there: queued as it is.
+                if (gpu_frames_ && frame->format == AV_PIX_FMT_D3D12) {
+                    av_frame_move_ref(queued_frame, frame);
+                    std::lock_guard<std::mutex> lock(queue_mutex_);
+                    frame_queue_.push(queued_frame);
+                    continue;
+                }
+
                 // If this is a hardware-accelerated frame, copy its YUV pixels back to CPU memory
-                if (frame->format == kHwPixelFormat) {
+                if (frame->format == kHwPixelFormat || frame->format == AV_PIX_FMT_D3D12) {
                     AVFrame* hw_cpu_frame = av_frame_alloc();
                     
                     // Let av_hwframe_transfer_data allocate buffer matching the hardware's native format

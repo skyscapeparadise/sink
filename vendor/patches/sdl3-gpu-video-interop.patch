@@ -1,0 +1,49 @@
+sink's change to SDL 3.4.18 (zlib license: this is an altered version).
+
+Video frames on the GPU with Direct3D 12: the GPU device's properties gain
+the ID3D12Device, its ID3D12CommandQueue, and a function returning the
+ID3D12Resource a texture currently has:
+
+  SDL.gpu.device.d3d12.device            ID3D12Device *
+  SDL.gpu.device.d3d12.command_queue     ID3D12CommandQueue *
+  SDL.gpu.device.d3d12.texture_resource  ID3D12Resource *(*)(SDL_GPUTexture *)
+
+sink decodes video with FFmpeg's D3D12VA on that device and copies each
+frame's planes into the renderer's texture on that queue, so frames no
+longer go through the CPU. SDL has no public way to reach these.
+
+Applied by vendor/build_windows_deps.sh (on macOS it changes nothing:
+Direct3D 12 isn't built there).
+
+--- a/src/gpu/d3d12/SDL_gpu_d3d12.c
++++ b/src/gpu/d3d12/SDL_gpu_d3d12.c
+@@ -1797,6 +1797,14 @@
+     return renderer->props;
+ }
+ 
++/* sink: the resource a texture currently has, for copying into it outside
++ * SDL (see the device properties set in D3D12_CreateDevice). */
++static ID3D12Resource *D3D12_INTERNAL_SinkTextureResource(SDL_GPUTexture *texture)
++{
++    D3D12TextureContainer *container = (D3D12TextureContainer *)texture;
++    return (container && container->activeTexture) ? container->activeTexture->resource : NULL;
++}
++
+ // Barriers
+ 
+ static inline Uint32 D3D12_INTERNAL_CalcSubresource(
+@@ -9474,6 +9482,14 @@
+     }
+ #endif
+ 
++    /* sink: the device, its queue, and a function giving a texture's
++     * ID3D12Resource, so sink can copy decoded video frames into its
++     * textures on the GPU, on this queue, rather than through the CPU. */
++    SDL_SetPointerProperty(renderer->props, "SDL.gpu.device.d3d12.device", renderer->device);
++    SDL_SetPointerProperty(renderer->props, "SDL.gpu.device.d3d12.command_queue", renderer->commandQueue);
++    SDL_SetPointerProperty(renderer->props, "SDL.gpu.device.d3d12.texture_resource",
++                           (void *)D3D12_INTERNAL_SinkTextureResource);
++
+     // Create indirect command signatures
+ 
+     D3D12_COMMAND_SIGNATURE_DESC commandSignatureDesc;

@@ -282,14 +282,25 @@ Done:
       of the sRGB values worked out by hand (215,92,96 for 215,93,97); tagged
       sRGB and untagged pictures come out unchanged.
 
+- [x] **Video frames stay on the GPU** (`src/video_d3d12.cpp`). FFmpeg
+      decodes with D3D12VA on the renderer's own Direct3D 12 device, and each
+      frame's two planes are copied into the video texture on SDL's queue,
+      after the decoder's fence; frames used to be read back to the CPU and
+      uploaded again. SDL doesn't expose its device, queue or textures, so a
+      local patch does (`vendor/patches/sdl3-gpu-video-interop.patch`), and
+      FFmpeg is built with the D3D12VA decoders. 8-bit video is NV12 now,
+      two planes as the decoder has them. D3D11VA through the CPU is left
+      for when any of it isn't there. Measured over 10 s: the 4K HLG test
+      video went from 78% of a core to 4%, `sinkpool.mp4` from 46% to 3%;
+      the pictures match, HDR peaks are as before, and switching HDR text
+      while it plays reopens it cleanly.
+
 Next, roughly in order:
 
 1. **Windows 11 materials:** acrylic (`DWMWA_SYSTEMBACKDROP_TYPE`) for the
    frosted glass and Mica behind the title bar ("title_bar", macOS's
    vibrancy), where Windows 11 has them. Needs testing on Windows 11.
-2. **Video:** zero-copy D3D11 frames to the GPU (they go through the CPU
-   today).
-3. **macOS on the shared shaders:** time SPIRV-Cross's Metal against the
+2. **macOS on the shared shaders:** time SPIRV-Cross's Metal against the
    hand-written shaders on a Mac, and drop the hand-written ones if it keeps
    up.
 

@@ -137,6 +137,7 @@ echo "configuring (LGPL, decode-only, MSVC)..."
     --disable-debug \\
     --enable-zlib \\
     --enable-d3d11va \\
+    --enable-d3d12va \\
     --enable-dxva2 \\
     --disable-everything \\
     --enable-decoder=h264,hevc,prores,mpeg4,mpeg2video,mpeg1video,mjpeg,vp8,vp9,av1,theora,rawvideo,qtrle,png \\
@@ -144,11 +145,17 @@ echo "configuring (LGPL, decode-only, MSVC)..."
     --enable-demuxer=mov,matroska,avi,mpegts,mpegps,flv,image2 \\
     --enable-protocol=file \\
     --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,extract_extradata,vp9_superframe,av1_frame_split,prores_metadata \\
-    --enable-hwaccel=h264_d3d11va,h264_d3d11va2,hevc_d3d11va,hevc_d3d11va2,vp9_d3d11va,vp9_d3d11va2,av1_d3d11va,av1_d3d11va2
+    --enable-hwaccel=h264_d3d11va,h264_d3d11va2,hevc_d3d11va,hevc_d3d11va2,vp9_d3d11va,vp9_d3d11va2,av1_d3d11va,av1_d3d11va2,h264_d3d12va,hevc_d3d12va,vp9_d3d12va,av1_d3d12va
 
 for hw in H264 HEVC VP9 AV1; do
     if ! grep -q "^#define CONFIG_\${hw}_D3D11VA2_HWACCEL 1" config_components.h; then
         echo "ERROR: the \${hw} D3D11VA hwaccel is off; videos would decode on the CPU"
+        exit 1
+    fi
+    # D3D12VA: decoding on the renderer's device, so frames stay on the GPU
+    # (src/video_d3d12.hpp).
+    if ! grep -q "^#define CONFIG_\${hw}_D3D12VA_HWACCEL 1" config_components.h; then
+        echo "ERROR: the \${hw} D3D12VA hwaccel is off; video frames would go through the CPU"
         exit 1
     fi
 done

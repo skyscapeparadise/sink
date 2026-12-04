@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "hlg_video.hpp"
+#include "video_d3d12.hpp"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -80,7 +81,16 @@ private:
     // Thread-safe decoded frame queue
     std::mutex queue_mutex_;
     std::queue<AVFrame*> frame_queue_;
-    const size_t max_queue_size_ = 10;
+    size_t max_queue_size_ = 10;
+
+    // Windows: decoded frames stay on the GPU and are copied into the
+    // texture there (video_d3d12.hpp), and 8-bit video is NV12, two planes
+    // as the decoder has them, rather than IYUV.
+#if defined(_WIN32)
+    VideoD3D12 d3d12_;
+#endif
+    bool gpu_frames_ = false;
+    bool use_nv12_ = false;
 
     // Presentation clocks
     double playback_clock_ = 0.0;
