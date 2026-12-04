@@ -273,6 +273,15 @@ Done:
       time. `prompt_editing_e2e`'s "wide characters" runs on Windows again:
       80/80 in both shells, and every other scenario unchanged.
 
+- [x] **Colour profiles in pictures** (`picture.cpp`): WIC's format
+      converter doesn't colour-manage, so a picture with an embedded profile
+      such as Display P3 came out less saturated than on macOS. The frame's
+      profile is now converted to sRGB with a WIC colour transform (not for
+      CMYK, and the picture is left as it was if WIC can't use the profile).
+      Checked with swatches tagged with a Display P3 profile: within one step
+      of the sRGB values worked out by hand (215,92,96 for 215,93,97); tagged
+      sRGB and untagged pictures come out unchanged.
+
 Next, roughly in order:
 
 1. **Windows 11 materials:** acrylic (`DWMWA_SYSTEMBACKDROP_TYPE`) for the
@@ -295,9 +304,6 @@ Next, roughly in order:
 - **Shell startup cost.** A process takes tens of milliseconds to start under
   ConPTY (macOS: about one), which new tabs and splits will feel. Worth
   measuring once tabs exist.
-- **Colour management for pictures.** WIC doesn't convert from an embedded
-  profile on its own; Display P3 pictures look slightly washed out until
-  `IWICColorTransform` is wired in.
 - **Parallel builds** can race generating the embedded shell scripts for
   two targets at once (MSB8066 on `shell_integration_scripts.inc`); building
   again succeeds.

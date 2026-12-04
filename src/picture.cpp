@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <vector>
 
 #if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
@@ -119,10 +120,8 @@ bool Source::decode(int max_side, Pixels& out) const {
 // Windows Imaging Component, the counterpart of ImageIO: JPEG, PNG, GIF,
 // TIFF, BMP and ICO built in, and HEIC, WebP, AVIF and JPEG XL through the
 // codecs Windows installs from the Store. ref_ holds an IWICBitmapDecoder.
-//
-// Not yet done: converting from an embedded colour profile to sRGB (WIC's
-// format converter doesn't colour-manage). Pictures tagged Display P3 come out
-// slightly less saturated than on macOS. See docs/windows-port.md.
+// Pictures with an embedded colour profile are converted to sRGB, as ImageIO
+// does (to_srgb_from_profile).
 
 namespace {
 
@@ -182,6 +181,50 @@ WICBitmapTransformOptions transform_for(int o) {
         case 8: return WICBitmapTransformRotate270;
         default: return WICBitmapTransformRotate0;
     }
+}
+
+// `source` (the frame, scaled and turned) in sRGB, converted from the frame's
+// embedded colour profile; nullptr to leave it as it is, when there's no
+// profile, the picture is CMYK, or WIC can't use the profile. WIC's format
+// converter doesn't colour-manage, so a Display P3 picture came out less
+// saturated than on macOS. The transform works in 32-bit BGRA. `to_bgra` and
+// `transform` hold what the returned source is made of.
+IWICBitmapSource* to_srgb_from_profile(IWICImagingFactory* f, IWICBitmapFrameDecode* frame, IWICBitmapSource* source,
+                                       Com<IWICFormatConverter>& to_bgra, Com<IWICColorTransform>& transform) {
+    WICPixelFormatGUID format;
+    if (FAILED(frame->GetPixelFormat(&format)) || format == GUID_WICPixelFormat32bppCMYK ||
+        format == GUID_WICPixelFormat64bppCMYK || format == GUID_WICPixelFormat40bppCMYKAlpha ||
+        format == GUID_WICPixelFormat80bppCMYKAlpha) {
+        return nullptr;
+    }
+    UINT count = 0;
+    if (FAILED(frame->GetColorContexts(0, nullptr, &count)) || count == 0) return nullptr;
+    std::vector<IWICColorContext*> contexts(count, nullptr);
+    bool made = true;
+    for (IWICColorContext*& c : contexts) made = made && SUCCEEDED(f->CreateColorContext(&c));
+    IWICBitmapSource* result = nullptr;
+    UINT got = 0;
+    if (made && SUCCEEDED(frame->GetColorContexts(count, contexts.data(), &got))) {
+        IWICColorContext* profile = nullptr;
+        for (UINT i = 0; i < got && !profile; ++i) {
+            WICColorContextType type;
+            if (SUCCEEDED(contexts[i]->GetType(&type)) && type == WICColorContextProfile) profile = contexts[i];
+        }
+        Com<IWICColorContext> srgb;
+        if (profile && SUCCEEDED(f->CreateColorContext(srgb.put())) &&
+            SUCCEEDED(srgb->InitializeFromExifColorSpace(1)) &&  // 1: sRGB
+            SUCCEEDED(f->CreateFormatConverter(to_bgra.put())) &&
+            SUCCEEDED(to_bgra->Initialize(source, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0,
+                                          WICBitmapPaletteTypeCustom)) &&
+            SUCCEEDED(f->CreateColorTransformer(transform.put())) &&
+            SUCCEEDED(transform->Initialize(to_bgra.p, profile, srgb.p, GUID_WICPixelFormat32bppBGRA))) {
+            result = transform.p;
+        }
+    }
+    for (IWICColorContext* c : contexts) {
+        if (c) c->Release();
+    }
+    return result;
 }
 
 } // namespace
@@ -265,6 +308,10 @@ bool Source::decode(int max_side, Pixels& out) const {
         }
         current = rotator.p;
     }
+    // To sRGB from the picture's own colour profile, as ImageIO does on macOS.
+    Com<IWICFormatConverter> to_bgra;
+    Com<IWICColorTransform> to_srgb;
+    if (IWICBitmapSource* managed = to_srgb_from_profile(f.p, frame.p, current, to_bgra, to_srgb)) current = managed;
     // Straight (not premultiplied) RGBA, which is what's wanted.
     Com<IWICFormatConverter> converter;
     if (FAILED(f->CreateFormatConverter(converter.put())) ||
