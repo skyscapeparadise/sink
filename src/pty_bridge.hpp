@@ -27,6 +27,20 @@ public:
     // had to guess.
     void resize_pty(int cols, int rows, int cell_px_w = 0, int cell_px_h = 0);
 
+    // sinkdemo and sinksing play in sink while the shell runs a stub of
+    // each. On Windows the stub (sinkview_main.cpp) waits until demo_end()
+    // lets it go, so the shell doesn't sit at a prompt meanwhile: ConPTY
+    // passes on only what the shell changes, and PowerShell keeps its own
+    // idea of where its prompt is, so a prompt from before the demo came
+    // back as a blank window (sinkdemo) or over the lyrics (sinksing).
+    // demo_begin() before the line goes to the shell; demo_end() once sink
+    // has put its cursor where the prompt should go, which it has ConPTY take
+    // too, then lets the stub go. True when a stub was waiting, and the shell
+    // will print a prompt there itself; false (always, on macOS) when the
+    // caller should ask for one. Called on the demo's thread.
+    void demo_begin();
+    bool demo_end();
+
     // Write input bytes (characters or escapes) to the shell
     bool write_to_pty(const char* data, size_t size);
 
@@ -101,6 +115,9 @@ private:
     void* stop_event_ = nullptr;      // wakes the reader for shutdown()
     void* job_ = nullptr;             // the shell and everything it starts
     void* process_ = nullptr;
+    int cols_ = 0, rows_ = 0;         // as last given to ConPTY
+    void* demo_ready_ = nullptr;      // set by the sinkdemo/sinksing stub as it waits
+    void* demo_done_ = nullptr;       // set by demo_end(), which lets it go
 #else
     int master_fd_ = -1;
     pid_t child_pid_ = -1;

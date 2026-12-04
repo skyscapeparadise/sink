@@ -356,6 +356,18 @@ bool PTYBridge::spawn(int cols, int rows, const std::string& cwd, int /*cell_px_
     env[L"LC_ALL"] = L"en_US.UTF-8";
     env[L"TERM_PROGRAM"] = L"sink";
     env[L"TERM_PROGRAM_VERSION"] = win::widen(SINK_VERSION);
+    {
+        // The sinkdemo/sinksing stub's handshake (demo_end): two events,
+        // named from this base, which the stub finds in its environment.
+        static std::atomic<unsigned> demo_counter{0};
+        const std::wstring base = L"Local\\sink-demo-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+                                  std::to_wstring(demo_counter.fetch_add(1));
+        if (demo_ready_) CloseHandle(demo_ready_);
+        if (demo_done_) CloseHandle(demo_done_);
+        demo_ready_ = CreateEventW(nullptr, TRUE, FALSE, (base + L"-ready").c_str());
+        demo_done_ = CreateEventW(nullptr, TRUE, FALSE, (base + L"-done").c_str());
+        if (demo_ready_ && demo_done_) env[L"SINK_DEMO_EVENTS"] = base;
+    }
     if (!stub_bin.empty()) {
         std::wstring dir = win::widen(stub_bin);
         std::replace(dir.begin(), dir.end(), L'/', L'\\');
@@ -404,6 +416,8 @@ bool PTYBridge::spawn(int cols, int rows, const std::string& cwd, int /*cell_px_
         fprintf(stderr, "sink: CreatePseudoConsole failed (%lu)\n", GetLastError());
         return false;
     }
+    cols_ = size.X;
+    rows_ = size.Y;
     // ConPTY has its own handles to these now.
     in_client.reset();
     out_client.reset();
@@ -495,12 +509,40 @@ void PTYBridge::shutdown() {
     if (process_) { CloseHandle(process_); process_ = nullptr; }
     if (read_event_) { CloseHandle(read_event_); read_event_ = nullptr; }
     if (stop_event_) { CloseHandle(stop_event_); stop_event_ = nullptr; }
+    if (demo_ready_) { CloseHandle(demo_ready_); demo_ready_ = nullptr; }
+    if (demo_done_) { CloseHandle(demo_done_); demo_done_ = nullptr; }
 }
 
 void PTYBridge::resize_pty(int cols, int rows, int /*cell_px_w*/, int /*cell_px_h*/) {
     if (!pseudo_console_) return;
     const COORD size = { static_cast<SHORT>(std::max(cols, 1)), static_cast<SHORT>(std::max(rows, 1)) };
+    cols_ = size.X;
+    rows_ = size.Y;
     conpty().resize(static_cast<HPCON>(pseudo_console_), size);
+}
+
+void PTYBridge::demo_begin() {
+    if (demo_ready_) ResetEvent(demo_ready_);
+    if (demo_done_) ResetEvent(demo_done_);
+}
+
+bool PTYBridge::demo_end() {
+    if (!pseudo_console_ || !demo_done_) return false;
+    // The stub starts as the shell runs the line; a song that only prints
+    // its usage ends before that, so give it a moment. A shell without the
+    // stub (WSL runs only sinkdemo.exe by that name) costs the wait.
+    const bool waiting = WaitForSingleObject(demo_ready_, 1000) == WAIT_OBJECT_0;
+    // ConPTY asks the terminal where the cursor is after a resize (DSR), so
+    // a row taller and back has it take sink's; the reply goes from the
+    // pane's reader, which needs a moment.
+    if (rows_ > 0) {
+        const HPCON hpc = static_cast<HPCON>(pseudo_console_);
+        conpty().resize(hpc, { static_cast<SHORT>(cols_), static_cast<SHORT>(rows_ + 1) });
+        conpty().resize(hpc, { static_cast<SHORT>(cols_), static_cast<SHORT>(rows_) });
+        Sleep(150);
+    }
+    SetEvent(demo_done_);
+    return waiting;
 }
 
 bool PTYBridge::write_to_pty(const char* data, size_t size) {

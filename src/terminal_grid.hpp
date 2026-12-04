@@ -154,6 +154,9 @@ public:
     
     void scroll_up();
     void clear_screen();
+    // The same but for rows `first` to `last`, which stay as and where they
+    // are, as does the cursor: Clear Screen at a prompt (main.cpp).
+    void clear_screen_except(int first, int last);
 
     // Scroll region (DECSTBM) API. Rows are 0-based and inclusive; anything
     // out of range or degenerate resets to the full screen.

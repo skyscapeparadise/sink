@@ -1537,6 +1537,12 @@ static void set_window_font_size(AppState* state, TerminalWindow* tw, float size
 // typed -- at the top; with a command running nothing is sent, since ^L would
 // be input to the command. A full-screen program's screen is its own to
 // clear, so on the alternate screen this does nothing.
+//
+// The prompt's rows are left where they are rather than cleared with the
+// rest. zsh and bash clear the screen and draw the prompt again, so it makes
+// no difference to them; PowerShell on Windows only scrolls the prompt to
+// the top, taking it to be there already, and ConPTY passes on only that, so
+// a cleared prompt stayed blank.
 static void clear_screen_and_scrollback(TerminalWindow* tw) {
     Pane& pane = tw->fpane();
     bool at_prompt = false;
@@ -1544,9 +1550,19 @@ static void clear_screen_and_scrollback(TerminalWindow* tw) {
         auto grid_lock = pane.lock();
         if (pane.lock()->is_alt_screen_active()) return;
         int row = 0, col = 0;
-        at_prompt = pane.lock()->input_start(row, col);
-        pane.lock()->clear_screen();
-        pane.lock()->clear_scrollback();
+        auto& g = grid_lock;
+        at_prompt = g->input_start(row, col);
+        if (at_prompt && row >= 0) {
+            // From the row the prompt began on (OSC 133;A), when it's over
+            // several, to the cursor's.
+            int first = row;
+            while (first > 0 && row - first < 8 && !g->is_prompt_row(first)) --first;
+            if (!g->is_prompt_row(first)) first = row;
+            g->clear_screen_except(first, std::max(row, g->get_cursor_row()));
+        } else {
+            g->clear_screen();
+        }
+        g->clear_scrollback();
     }
     if (at_prompt) {
         const char form_feed = '\x0c';
@@ -2945,6 +2961,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
                     // from here on, and the shell's next prompt is moments
                     // away. Left to the next frame, it was drawn into the demo.
                     tw->focused->demo_owned.store(true);
+                    tw->focused->pty.demo_begin();  // see PTYBridge::demo_end
                     const char enter = '\r';
                     tw->fpane().pty.write_to_pty(&enter, 1);
                     tw->demo_thread = std::thread(std::move(body));

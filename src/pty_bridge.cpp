@@ -309,6 +309,9 @@ void PTYBridge::shutdown() {
     }
 }
 
+void PTYBridge::demo_begin() {}
+bool PTYBridge::demo_end() { return false; }  // see pty_bridge.hpp: the caller sends ^L or Enter here
+
 void PTYBridge::resize_pty(int cols, int rows, int cell_px_w, int cell_px_h) {
     if (master_fd_ == -1) return;
     struct winsize ws;

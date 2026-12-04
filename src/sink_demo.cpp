@@ -397,6 +397,22 @@ static bool type_lyrics(TerminalWindow* tw, const std::string& lyrics) {
     return false;
 }
 
+// The pane back to its shell, with a prompt where sink's cursor is: on
+// Windows the shell's stub is let go and the shell prints one there itself
+// (PTYBridge::demo_end); elsewhere the shell is sent `key` for one.
+static void return_to_shell(TerminalWindow* tw, char key) {
+    Pane& pane = tw->demo_target();
+    end_demo(tw);
+    if (tw->demo_abort.load()) return;
+    if (!pane.pty.demo_end()) pane.pty.write_to_pty(&key, 1);
+}
+
+// After sinksing: a fresh prompt below what it printed (Enter, at the empty
+// prompt the shell is at).
+static void prompt_below(TerminalWindow* tw) {
+    return_to_shell(tw, '\r');
+}
+
 void run_sing(TerminalWindow* tw, const std::string& song_name) {
     if (!tw) return;
     tw->demo_running.store(true);
@@ -405,9 +421,7 @@ void run_sing(TerminalWindow* tw, const std::string& song_name) {
     std::string lyrics = get_song_lyrics(song_name);
     if (lyrics.empty()) {
         feed_to_terminal(tw, "\r\nUsage: sinksing <coelacanth | snake | sink | you>\r\n");
-        end_demo(tw);
-        const char c = '\r';
-        tw->demo_target().pty.write_to_pty(&c, 1);
+        prompt_below(tw);
         return;
     }
 
@@ -418,12 +432,7 @@ void run_sing(TerminalWindow* tw, const std::string& song_name) {
     // Ensure finished lyrics return cleanly to the shell prompt
     feed_to_terminal(tw, "\r\n");
 
-    end_demo(tw);
-
-    if (tw->demo_abort.load()) return;
-
-    const char c = '\r';
-    tw->demo_target().pty.write_to_pty(&c, 1);
+    prompt_below(tw);
 }
 
 static void type_simulated_text(TerminalWindow* tw, const std::string& text) {
@@ -1202,13 +1211,18 @@ void run_demo(TerminalWindow* tw, AppState* state) {
     std::string splash_path = resolve_splash_path();
     play_cpp_video_as_text(tw, splash_path, &intro);
 
-    end_demo(tw);
+    if (tw->demo_abort.load()) { end_demo(tw); return; }
 
-    if (tw->demo_abort.load()) return;
-
-    // Return to the user's interactive shell prompt at row 0 (top of window)
-    const char c = '\x0c'; // Ctrl+L clears terminal and redraws prompt at row 0
-    tw->demo_target().pty.write_to_pty(&c, 1);
+    // Back to the shell, its prompt at the top of a clear screen: cleared
+    // here, then on Windows the shell prints the prompt where the cursor is,
+    // and elsewhere Ctrl+L clears the screen again and redraws it at the top.
+    {
+        auto g = tw->demo_target().lock();
+        g->clear_screen();
+        g->set_cursor_row(0);
+        g->set_cursor_col(0);
+    }
+    return_to_shell(tw, '\x0c');
 }
 
 } // namespace SinkDemo
