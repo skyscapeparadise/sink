@@ -221,6 +221,21 @@ Done:
       refused. `sink.exe` gained an application manifest (Windows 10/11 and
       the current common controls); without it Windows reports version 6.2
       and WinSparkle turned down any update needing Windows 10.
+- [x] **Installer** (`releases/windows/`): Inno Setup, as rainyday's and
+      railroad's Windows releases are. `build.ps1` builds from scratch,
+      runs the quick tests, stages the app folder (with WinSparkle, the
+      Visual C++ runtime deployed app-local, and every licence), checks no
+      binary names the build machine, signs with SSL.com eSigner
+      (`sign.cmd`, the account from the environment) and compiles
+      `sink.iss`. It installs per user by default
+      (`%LOCALAPPDATA%\Programs\Rain Multimedia\sink`, no administrator
+      prompt for it or its updates), with all users offered on the first
+      page. WinSparkle runs it with `/SILENT /SP- /NOCANCEL
+      /SUPPRESSMSGBOXES`, and it opens sink again afterwards. The wizard's
+      picture is a slice of `backgrounds/sinkpool.mp4`
+      (`windows/installer/wizard.png`: the frame at 0 s, full height, from
+      the middle, with the lane lines running off), resampled for each
+      display scale.
 
 Next, roughly in order:
 
@@ -229,15 +244,7 @@ Next, roughly in order:
    vibrancy), where Windows 11 has them. Needs testing on Windows 11.
 2. **Video:** zero-copy D3D11 frames to the GPU (they go through the CPU
    today), and HDR through SDL's scRGB swapchain.
-3. **Packaging:** installer (MSIX or Inno Setup), code signing, and the
-   Visual C++ runtime, which `sink.exe` and the `sinkview.exe` copies need.
-   The installer carries `vendor/winsparkle/WinSparkle.dll` (and its
-   licence) beside `sink.exe`; its setup program's file version has to be
-   sink's version, which `publish_update.sh` reads for the feed; and if it
-   needs arguments to run without its wizard, they go in that script's
-   `WIN_INSTALLER_ARGS`. An MSIX would update through Windows instead, and
-   WinSparkle would stay out of it.
-4. **macOS on the shared shaders:** time SPIRV-Cross's Metal against the
+3. **macOS on the shared shaders:** time SPIRV-Cross's Metal against the
    hand-written shaders on a Mac, and drop the hand-written ones if it keeps
    up.
 

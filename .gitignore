@@ -34,6 +34,10 @@ releases/*
 !releases/package.sh
 !releases/sink.entitlements
 !releases/publish_update.sh
+# The Windows installer's scripts carry no secrets either: sign.cmd reads
+# the signing account from the environment. Its output, releases/out, stays
+# out.
+!releases/windows/
 
 # Rust build artifacts (bench/vte_bench)
 bench/vte_bench/target/

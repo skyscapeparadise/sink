@@ -16,15 +16,15 @@
 #   4. uploads both to the release, replacing any sink.dmg already there, so
 #      the signature always matches the bytes people download.
 #
-# Given a Windows installer too, the same feed gets a second item for it, and
-# the installer is signed with the same key and uploaded beside the DMG. One
-# feed serves both systems: each item's enclosure says which system it's for
-# (sparkle:os), Sparkle takes "macos" and WinSparkle "windows-x64", and each
-# ignores the other's. Both check the same EdDSA key. The installer's version
-# comes from its own version information, so build it with sink's version
-# (the setup program's file version, not only the version it installs).
-# Without one, the feed has only the Mac item, and Windows copies see no
-# update.
+# Given a Windows installer too -- releases/out/<version>/sink_windows_<version>.exe
+# from releases/windows/build.ps1, copied to this Mac -- the same feed gets a
+# second item for it, and the installer is signed with the same key and
+# uploaded beside the DMG. One feed serves both systems: each item's
+# enclosure says which system it's for (sparkle:os), Sparkle takes "macos"
+# and WinSparkle "windows-x64", and each ignores the other's. Both check the
+# same EdDSA key. The installer's version comes from its own version
+# information (sink.iss sets it to sink's). Without one, the feed has only
+# the Mac item, and Windows copies see no update.
 #
 # Installed copies of sink read the feed from releases/latest/download/, which
 # GitHub points at whichever release is marked latest -- so a draft or a
@@ -55,9 +55,10 @@ if [ -z "${TAG}" ]; then
 fi
 # The oldest Windows sink runs on: 10 version 1809, the first with ConPTY.
 WIN_MIN_SYSTEM="10.0.17763"
-# Arguments WinSparkle passes to the installer when it runs it, e.g. to install
-# without the wizard. Empty until the installer is chosen.
-WIN_INSTALLER_ARGS=""
+# Arguments WinSparkle passes to the installer (Inno Setup, built by
+# releases/windows/build.ps1) when it runs it: a progress window only, no
+# questions, no cancelling halfway. sink.iss opens sink again afterwards.
+WIN_INSTALLER_ARGS="/SILENT /SP- /NOCANCEL /SUPPRESSMSGBOXES"
 
 command -v gh > /dev/null || { echo "ERROR: gh (GitHub CLI) not found" >&2; exit 1; }
 [ -f "${DMG}" ] || { echo "ERROR: ${DMG} not found; run releases/makedmg.sh first" >&2; exit 1; }
