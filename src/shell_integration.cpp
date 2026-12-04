@@ -166,7 +166,10 @@ Launch plan(const std::string& shell, const std::string& dir, bool login,
         launch.set.push_back({ "ZDOTDIR", dir + "/zsh" });
         launch.set.push_back({ "SINK_SHELL_INTEGRATION_DIR", dir });
         launch.unset.push_back("SINK_ZSH_ZDOTDIR");
-        std::string wslenv = "SINK_BASH_INTEGRATION/p:PROMPT_COMMAND:ZDOTDIR/p:SINK_SHELL_INTEGRATION_DIR/p";
+        // SINK_DEMO_EVENTS goes in and back out again, to the sinkdemo and
+        // sinksing stubs (PTYBridge::demo_end).
+        std::string wslenv =
+            "SINK_BASH_INTEGRATION/p:PROMPT_COMMAND:ZDOTDIR/p:SINK_SHELL_INTEGRATION_DIR/p:SINK_DEMO_EVENTS";
         if (const char* orig = lookup("WSLENV"); orig && *orig) wslenv = std::string(orig) + ":" + wslenv;
         launch.set.push_back({ "WSLENV", wslenv });
     }

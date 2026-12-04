@@ -249,6 +249,20 @@ Done:
       tint wanted premultiplying in linear light. All three are shared with
       the Mac, where SDR white is always 1 and only the HLG fix shows.
 
+- [x] **sinkview, sinkdemo and sinksing** in every shell. ConPTY has no pixel
+      size, so `sinkview` asks the terminal for the cell size (CSI 16 t);
+      pictures had come out taller than the window. The demo stubs wait
+      until the show is over (`PTYBridge::demo_end`), and sink has ConPTY
+      take its cursor, so the shell's prompt comes back at the top after
+      `sinkdemo` and below the lyrics after `sinksing`, rather than blank or
+      over them. Clear Screen keeps the prompt's rows for PowerShell, whose
+      Ctrl+L only scrolls them up. In WSL, sink's bash and zsh integration
+      defines the three commands (Linux runs Windows programs only as
+      `.exe`), passes a picture's Linux path as its Windows one, and asks
+      the cell size there: `sinkview.exe`'s output goes through `cat`,
+      since written to the console from Windows the picture came out as
+      text.
+
 Next, roughly in order:
 
 1. **Windows 11 materials:** acrylic (`DWMWA_SYSTEMBACKDROP_TYPE`) for the
@@ -262,8 +276,6 @@ Next, roughly in order:
 
 ## Open problems
 
-- **No pixel size.** ConPTY has no equivalent of `ws_xpixel`/`ws_ypixel`, so
-  `sinkview` has to ask the terminal (CSI 14/16 t) instead of the kernel.
 - **Hardening gaps under MSVC.** There's `/GS`, `/guard:cf`, `/CETCOMPAT` and ASLR,
   but no equivalent of `-ftrivial-auto-var-init=zero`, and STL bounds checks
   (`_MSVC_STL_HARDENING`) need VS 17.14 (this machine has 17.10; the update
@@ -276,8 +288,9 @@ Next, roughly in order:
 - **Colour management for pictures.** WIC doesn't convert from an embedded
   profile on its own; Display P3 pictures look slightly washed out until
   `IWICColorTransform` is wired in.
-- **Stubs in WSL.** WSL runs Windows programs by their full name
-  (`sinkview.exe`), so `sinkview` alone isn't found there.
+- **Parallel builds** can race generating the embedded shell scripts for
+  two targets at once (MSB8066 on `shell_integration_scripts.inc`); building
+  again succeeds.
 - **Clicks across an emoji.** With the cursor to the right of an emoji, a
   click to its left lands one character too far left, in PowerShell and
   Git Bash alike (6 to 12 of the 80 clicks in `prompt_editing_e2e`'s "wide

@@ -45,5 +45,15 @@ int wmain(int argc, wchar_t** argv) {
 
     std::vector<std::string> args;
     for (int i = 1; i < argc; ++i) args.push_back(win::narrow(argv[i]));
-    return sinkview::run(args);
+
+    // The picture goes out as an escape sequence, which the console passes
+    // on only with VT processing on. PowerShell and Git Bash leave it on for
+    // what they run; WSL doesn't, and the picture came out as text.
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD mode = 0;
+    const bool console = GetConsoleMode(out, &mode) != 0;
+    if (console) SetConsoleMode(out, mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    const int status = sinkview::run(args);
+    if (console) SetConsoleMode(out, mode);
+    return status;
 }

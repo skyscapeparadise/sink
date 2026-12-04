@@ -83,6 +83,36 @@ if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )
     PS0="${PS0-}"'\e]133;C\a'
 fi
 
+# Inside WSL, Linux runs Windows programs only by their full names, so sink's
+# commands are sinkview.exe and so on; these give them their own. A picture's
+# Linux path goes to sinkview as the Windows path it can open. Its output goes
+# through cat: written to the console from Windows, the picture's escape
+# sequence came out as text. That leaves sinkview no console to ask the cell
+# size of, so it's asked here (CSI 16 t) and passed on in SINK_VIEW_CELL.
+if [[ -n ${WSL_DISTRO_NAME-} ]] && builtin command -v sinkview.exe >/dev/null 2>&1; then
+    sinkview() {
+        local a cell= reply= old s
+        local -a args
+        args=()
+        for a in "$@"; do
+            if [[ -e $a ]]; then args+=("$(wslpath -w "$a")"); else args+=("$a"); fi
+        done
+        if old=$(stty -g </dev/tty 2>/dev/null); then
+            stty raw -echo min 0 time 3 </dev/tty
+            printf '\033[16t' >/dev/tty
+            reply=$(dd bs=64 count=1 </dev/tty 2>/dev/null)
+            stty "$old" </dev/tty
+            if [[ $reply == *'[6;'*t* ]]; then
+                s=${reply#*\[6;}; s=${s%%t*}
+                cell="${s#*;},${s%%;*}"
+            fi
+        fi
+        SINK_VIEW_CELL=$cell WSLENV="${WSLENV:+$WSLENV:}SINK_VIEW_CELL" sinkview.exe "${args[@]}" | cat
+    }
+    sinkdemo() { sinkdemo.exe "$@"; }
+    sinksing() { sinksing.exe "$@"; }
+fi
+
 # This first prompt: the appended command only runs from the next one.
 _sink_prompt_command
 return $_sink_status

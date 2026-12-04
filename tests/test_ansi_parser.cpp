@@ -2590,7 +2590,7 @@ static void test_shell_integration_plan() {
     CHECK(has(cmd, "PROMPT", "$E]9;9;$P\a$E]133;A\a$N$G$E]133;B\a"));
     // WSL: both integrations, carried in through WSLENV.
     auto wsl = shell_integration::plan("wsl.exe", "C:/d", false, {}, { { "WSLENV", "MINE" } });
-    CHECK(has(wsl, "WSLENV", "MINE:SINK_BASH_INTEGRATION/p:PROMPT_COMMAND:ZDOTDIR/p:SINK_SHELL_INTEGRATION_DIR/p"));
+    CHECK(has(wsl, "WSLENV", "MINE:SINK_BASH_INTEGRATION/p:PROMPT_COMMAND:ZDOTDIR/p:SINK_SHELL_INTEGRATION_DIR/p:SINK_DEMO_EVENTS"));
     CHECK(has(wsl, "ZDOTDIR", "C:/d/zsh") && has(wsl, "SINK_BASH_INTEGRATION", "C:/d/bash/sink.bash"));
     return;
 #endif

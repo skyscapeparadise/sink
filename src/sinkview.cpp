@@ -116,7 +116,17 @@ Window window_size() {
             break;
         }
     }
-    ask_cell_size(w.cell_w, w.cell_h);
+    // From WSL, where sinkview's output is a pipe, sink's integration asks
+    // the terminal itself and passes the answer on ("width,height").
+    std::string given;
+    int gw = 0, gh = 0;
+    if (win::get_env(L"SINK_VIEW_CELL", given) && std::sscanf(given.c_str(), "%d,%d", &gw, &gh) == 2 && gw > 0 &&
+        gh > 0) {
+        w.cell_w = gw;
+        w.cell_h = gh;
+    } else {
+        ask_cell_size(w.cell_w, w.cell_h);
+    }
 #else
     struct winsize ws {};
     for (int fd : { STDOUT_FILENO, STDERR_FILENO, STDIN_FILENO }) {
