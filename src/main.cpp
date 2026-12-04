@@ -462,6 +462,66 @@ static void load_image_background(TerminalWindow* tw, const std::string& path) {
     SDL_SetTextureBlendMode(tw->image_texture, SDL_BLENDMODE_BLEND);
 }
 
+// HDR text asks for a linear, extended-range output: SDL's GPU renderer
+// draws in linear light into a 16-bit float swap chain, which the system
+// shows brighter than white. Where the display can't take one -- Windows with
+// HDR off, which is most Windows displays -- SDL leaves the swap chain as it
+// was, plain 8-bit sRGB, and goes on drawing linear values into it: every
+// color came out far too dark (mid-grey #808080 as #373737). The SDR-linear
+// swap chain is the same 8-bit one with an sRGB view, which encodes the linear
+// values as they're written, so the colors come out right; above-white text
+// just stops at white, all an SDR display can show anyway. macOS always takes
+// the extended-range one. Call after SDL_SetRenderVSync: SDL sets the swap
+// chain again only when the present mode changes.
+static void keep_linear_output_encoded(SDL_Renderer* renderer, SDL_Window* window) {
+    SDL_PropertiesID props = SDL_GetRendererProperties(renderer);
+    if (SDL_GetNumberProperty(props, SDL_PROP_RENDERER_OUTPUT_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB) !=
+        SDL_COLORSPACE_SRGB_LINEAR) {
+        return;
+    }
+    auto* device = static_cast<SDL_GPUDevice*>(SDL_GetPointerProperty(props, SDL_PROP_RENDERER_GPU_DEVICE_POINTER, nullptr));
+    if (!device ||
+        SDL_WindowSupportsGPUSwapchainComposition(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_HDR_EXTENDED_LINEAR) ||
+        !SDL_WindowSupportsGPUSwapchainComposition(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR)) {
+        return;
+    }
+    if (!SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR,
+                                       SDL_GPU_PRESENTMODE_VSYNC)) {
+        std::cerr << "hdr text: couldn't set an sRGB swap chain: " << SDL_GetError() << std::endl;
+    }
+}
+
+// The glass backgrounds' tint, premultiplied, which is how the system lays a
+// see-through window over the desktop (macOS's layer compositing; on Windows,
+// the premultiplied swap chain sink's SDL patch binds to DirectComposition).
+// Straight color came out as the full color added on top of the desktop
+// rather than covering `alpha` of it: invisible with the themes' near-black
+// backgrounds, garish with a tint picked in settings.
+//
+// Where the scaling happens depends on what the system blends. SDL takes draw
+// colors as sRGB, and with HDR text converts them to linear light itself.
+// With the extended-range swap chain (macOS; Windows with HDR on) the system
+// blends in linear light too, so the color is taken to linear, scaled there
+// and brought back, for SDL's conversion to land on the right value. With the
+// 8-bit one (keep_linear_output_encoded: Windows with HDR off) what reaches
+// the system is sRGB again and it blends that, so the sRGB value is scaled,
+// as without HDR text.
+static SDL_FColor premultiplied_tint(SDL_Renderer* renderer, SDL_Window* window, const SDL_FColor& c, float alpha) {
+    SDL_PropertiesID props = SDL_GetRendererProperties(renderer);
+    auto* device = static_cast<SDL_GPUDevice*>(SDL_GetPointerProperty(props, SDL_PROP_RENDERER_GPU_DEVICE_POINTER, nullptr));
+    const bool linear =
+        SDL_GetNumberProperty(props, SDL_PROP_RENDERER_OUTPUT_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB) ==
+            SDL_COLORSPACE_SRGB_LINEAR &&
+        device && SDL_GetGPUSwapchainTextureFormat(device, window) == SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    auto scale = [&](float v) {
+        if (!linear) return v * alpha;
+        const float lin = v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+        const float out = lin * alpha;
+        return out <= 0.0031308f ? out * 12.92f : 1.055f * std::pow(out, 1.0f / 2.4f) - 0.055f;
+    };
+    return { scale(c.r), scale(c.g), scale(c.b), alpha };
+}
+
 // Draws a video frame or picture as the window's background, as
 // background_fit says: stretched to the window; filling it in proportion,
 // centered and cropped; or all of it in proportion, centered, with the
@@ -1024,6 +1084,7 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
     }
 
     SDL_SetRenderVSync(tw->renderer, 1);
+    keep_linear_output_encoded(tw->renderer, tw->window);
 
     // Best-effort: hue shift/CRT-shader just won't be available (falls
     // back to the plain rectangle overlay) if this fails, no need to fail
@@ -1599,6 +1660,7 @@ static bool recreate_renderer_for_hdr_console(AppState* state, TerminalWindow* t
     }
 
     SDL_SetRenderVSync(tw->renderer, 1);
+    keep_linear_output_encoded(tw->renderer, tw->window);
     tw->hue_shift.init(tw->renderer, want_linear_colorspace);
     tw->background_shader.init(tw->renderer, want_linear_colorspace);
     tw->crt_shader.init(tw->renderer, want_linear_colorspace);
@@ -4348,9 +4410,11 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
                 SDL_SetRenderDrawColorFloat(tw->renderer, bc.r, bc.g, bc.b, 1.0f);
                 break;
             case Backdrop::Clear:
-            case Backdrop::Frosted:
-                SDL_SetRenderDrawColorFloat(tw->renderer, bc.r, bc.g, bc.b, tw->glass_tint);
+            case Backdrop::Frosted: {
+                const SDL_FColor t = premultiplied_tint(tw->renderer, tw->window, bc, tw->glass_tint);
+                SDL_SetRenderDrawColorFloat(tw->renderer, t.r, t.g, t.b, t.a);
                 break;
+            }
             case Backdrop::Gradient:
             case Backdrop::Gel:
                 SDL_SetRenderDrawColor(tw->renderer, 0, 0, 0, 255);
