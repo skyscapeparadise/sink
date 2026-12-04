@@ -263,6 +263,16 @@ Done:
       since written to the console from Windows the picture came out as
       text.
 
+- [x] **Clicks across an emoji.** Once a character past U+FFFF (most emoji)
+      is left of the cursor, both shells put the cursor in the wrong column
+      (PSReadLine 2.0 takes it to be four columns wide; Git Bash's readline
+      drifts by one), so a click counted from the cursor landed a character
+      off. On a single line holding such a character, a click now goes to
+      the start of the line (Home), where both are right, and steps along
+      from there, in UTF-16 units for PowerShell, which steps a unit at a
+      time. `prompt_editing_e2e`'s "wide characters" runs on Windows again:
+      80/80 in both shells, and every other scenario unchanged.
+
 Next, roughly in order:
 
 1. **Windows 11 materials:** acrylic (`DWMWA_SYSTEMBACKDROP_TYPE`) for the
@@ -291,13 +301,12 @@ Next, roughly in order:
 - **Parallel builds** can race generating the embedded shell scripts for
   two targets at once (MSB8066 on `shell_integration_scripts.inc`); building
   again succeeds.
-- **Clicks across an emoji.** With the cursor to the right of an emoji, a
-  click to its left lands one character too far left, in PowerShell and
-  Git Bash alike (6 to 12 of the 80 clicks in `prompt_editing_e2e`'s "wide
-  characters", which skips on Windows for now). The shells' own cursor
-  steps check out; it looks like sink's idea of where the cursor sits after
-  an emoji differs from ConPTY's by a column. ConPTY's width modes made no
-  difference.
+- **The cursor after an emoji, in the shells.** Windows PowerShell's
+  PSReadLine 2.0 takes a character past U+FFFF to be four columns wide, so
+  with one left of it the cursor shows two columns right of where it is;
+  Git Bash's readline is a column off depending on how it got there. Sink
+  draws where they say. Clicks work round it (see "Clicks across an emoji"
+  above); PowerShell 7's newer PSReadLine may not have it.
 - **PowerShell without shell integration.** PSReadLine redraws a line from
   the start of the row, which loses sink the start of the command line when
   nothing marks it (OSC 133;B), so clicks on the prompt move the cursor.

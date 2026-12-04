@@ -2729,7 +2729,9 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
                     std::string move_payload;
                     {
                         auto g = target_tw->fpane().lock();
-                        move_payload = prompt_edit::click_payload(g.grid(), row, col);
+                        const std::string& shell = target_tw->fpane().pty.program_name();
+                        move_payload = prompt_edit::click_payload(g.grid(), row, col,
+                                                                  shell == "powershell" || shell == "pwsh");
                         if (!move_payload.empty()) {
                             g->note_user_edit();
                             g->clear_selection();

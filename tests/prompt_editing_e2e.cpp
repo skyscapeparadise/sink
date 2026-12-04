@@ -163,7 +163,7 @@ std::string powershell_rc() {
 class Session {
 public:
     Session(const std::string& shell, int cols, int rows, const std::string& extra_rc = "")
-        : cols_(cols), rows_(rows) {
+        : cols_(cols), rows_(rows), utf16_steps_(shell == "powershell") {
 #if defined(_WIN32)
         // A scratch folder, as mkdtemp makes one below.
         std::random_device rd;
@@ -484,7 +484,7 @@ public:
 
     // A click and release on the same cell, as main.cpp handles it.
     std::string click(int row, int col) {
-        std::string payload = prompt_edit::click_payload(grid_, row, col);
+        std::string payload = prompt_edit::click_payload(grid_, row, col, utf16_steps_);
         if (!payload.empty()) {
             write_all(payload);
             grid_.note_user_edit();
@@ -730,6 +730,7 @@ private:
     int seq_ = 0;
     std::string dir_, report_path_;
     TerminalGrid grid_;
+    bool utf16_steps_ = false;  // PSReadLine: see prompt_edit::click_payload
     ANSIParser parser_;
 };
 
@@ -1339,15 +1340,6 @@ int main(int argc, char** argv) {
                          [&](const char* n) { return sc.name == std::string(n); })) {
             continue;
         }
-#if defined(_WIN32)
-        // A known problem on Windows (docs/windows-port.md, "Clicks across an
-        // emoji"): with the cursor right of an emoji, a click left of it
-        // lands a character too far left, in both shells.
-        if (sc.name == std::string("wide characters") && only.empty()) {
-            std::printf("  [wide characters] skipped on Windows: a known problem\n");
-            continue;
-        }
-#endif
         // A fresh shell per scenario, so one can't leave state for the next.
         Session s(shell, 40, 16, sc.rc ? sc.rc(shell == "bash") : std::string());
         sc.run(s);

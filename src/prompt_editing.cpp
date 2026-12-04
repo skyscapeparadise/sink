@@ -59,7 +59,7 @@ bool row_blank(const TerminalGrid& g, int row) {
     return true;
 }
 
-int index_at(const TerminalGrid& g, const Region& R, int row, int col);
+int index_at(const TerminalGrid& g, const Region& R, int row, int col, bool utf16 = false);
 bool soft_wrapped(const TerminalGrid& g, const Region& R, int row);
 
 // Finds the line being edited: from the input start down through the cursor,
@@ -159,24 +159,31 @@ int row_extent(const TerminalGrid& g, const Region& R, int row) {
 
 // Characters in cells [from, to) of `row`: every cell but a wide character's
 // right half.
-int chars_in(const TerminalGrid& g, int row, int from, int to) {
+// With `utf16`, a character past U+FFFF counts as the two UTF-16 units it is.
+int chars_in(const TerminalGrid& g, int row, int from, int to, bool utf16 = false) {
     int len = 0;
     const Cell* cells = g.line_cells(row, len);
     if (!cells) return 0;
     int n = 0;
     for (int c = std::max(0, from); c < std::min(to, len); ++c) {
-        if (!(cells[c].attrs & ATTR_WIDE_CONT)) ++n;
+        if (cells[c].attrs & ATTR_WIDE_CONT) continue;
+        ++n;
+        if (utf16) {
+            int count = 0;
+            const char32_t* cps = g.cell_text(cells[c], count);
+            for (int i = 0; i < count; ++i) n += cps[i] > 0xFFFF ? 1 : 0;
+        }
     }
     return n;
 }
 
 // Buffer index of the character at (row, col), counted from the input start.
 // A position past the end of a row's text is that row's line end.
-int index_at(const TerminalGrid& g, const Region& R, int row, int col) {
+int index_at(const TerminalGrid& g, const Region& R, int row, int col, bool utf16) {
     int idx = 0;
     for (int r = R.start_row; r < row; ++r) {
         int from = (r == R.start_row) ? R.start_col : 0;
-        idx += chars_in(g, r, from, row_extent(g, R, r));
+        idx += chars_in(g, r, from, row_extent(g, R, r), utf16);
         if (!soft_wrapped(g, R, r)) ++idx;  // the newline
     }
     int len = 0;
@@ -184,7 +191,7 @@ int index_at(const TerminalGrid& g, const Region& R, int row, int col) {
     // The right half of a wide character means that character.
     if (cells && col > 0 && col < len && (cells[col].attrs & ATTR_WIDE_CONT)) --col;
     int from = (row == R.start_row) ? R.start_col : 0;
-    idx += chars_in(g, row, from, std::min(col, row_extent(g, R, row)));
+    idx += chars_in(g, row, from, std::min(col, row_extent(g, R, row)), utf16);
     return idx;
 }
 
@@ -207,9 +214,36 @@ std::string arrows(int n, bool app_keys) {
     return out;
 }
 
+#if defined(_WIN32)
+// Whether the line is a single one (no newline in it, though it may wrap)
+// and holds a character past U+FFFF. See click_payload.
+bool one_line_beyond_bmp(const TerminalGrid& g, const Region& R) {
+    // Blank rows below the text don't count: PSReadLine's misplaced cursor
+    // can be one, at the end of a line near the edge.
+    int last = R.end_row;
+    while (last > R.start_row && row_blank(g, last)) --last;
+    for (int r = R.start_row; r < last; ++r) {
+        if (!soft_wrapped(g, R, r)) return false;
+    }
+    for (int r = R.start_row; r <= last; ++r) {
+        int len = 0;
+        const Cell* cells = g.line_cells(r, len);
+        if (!cells) continue;
+        for (int c = (r == R.start_row) ? R.start_col : 0; c < len; ++c) {
+            int count = 0;
+            const char32_t* cps = g.cell_text(cells[c], count);
+            for (int i = 0; i < count; ++i) {
+                if (cps[i] > 0xFFFF) return true;
+            }
+        }
+    }
+    return false;
+}
+#endif
+
 } // namespace
 
-std::string click_payload(const TerminalGrid& grid, int row, int col) {
+std::string click_payload(const TerminalGrid& grid, int row, int col, bool utf16_steps) {
     Region R;
     if (!find_region(grid, R)) return {};
     // The click is in viewport rows; scrolled back, those are not the
@@ -226,6 +260,20 @@ std::string click_payload(const TerminalGrid& grid, int row, int col) {
     // further right is what accepts a suggestion.
     const int length = grid.input_anchor().line_length;
     if (length >= 0) target = std::min(target, length);
+#if defined(_WIN32)
+    // Windows' shells put the cursor in the wrong column once a character
+    // past U+FFFF (most emoji) is left of it: PSReadLine 2.0 takes one to be
+    // four columns wide, and Git Bash's readline drifts by one depending on
+    // how it got there. The cursor's column then says the wrong character,
+    // and a click counted from it landed one off. The start of the line is
+    // somewhere they both get right, so on a line with such a character,
+    // which needn't span rows, the click goes there (Home) and steps right
+    // from it.
+    if (one_line_beyond_bmp(grid, R)) {
+        return std::string(grid.is_app_cursor_keys() ? "\x1bOH" : "\x1b[H") +
+               arrows(index_at(grid, R, row, col, utf16_steps), grid.is_app_cursor_keys());
+    }
+#endif
     return arrows(target - cursor, grid.is_app_cursor_keys());
 }
 

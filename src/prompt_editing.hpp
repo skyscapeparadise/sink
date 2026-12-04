@@ -27,8 +27,10 @@ namespace prompt_edit {
 // Bytes to write to the shell so its cursor lands on the cell at (row, col),
 // in viewport coordinates (as the mouse reports them, scrollback offset
 // included). Empty when the click is not on the line being edited, or the
-// cursor is already there.
-std::string click_payload(const TerminalGrid& grid, int row, int col);
+// cursor is already there. `utf16_steps`: the shell steps through the line a
+// UTF-16 unit at a time, so a character past U+FFFF takes two arrow presses
+// (PowerShell's PSReadLine).
+std::string click_payload(const TerminalGrid& grid, int row, int col, bool utf16_steps = false);
 
 // Bytes that delete the grid's current selection from the line being edited.
 // Returns false, leaving `out` untouched, when the selection is not wholly
