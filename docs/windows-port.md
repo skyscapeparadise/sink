@@ -306,12 +306,10 @@ Next, roughly in order:
 
 ## Open problems
 
-- **Hardening gaps under MSVC.** There's `/GS`, `/guard:cf`, `/CETCOMPAT` and ASLR,
-  but no equivalent of `-ftrivial-auto-var-init=zero`, and STL bounds checks
-  (`_MSVC_STL_HARDENING`) need VS 17.14 (this machine has 17.10; the update
-  needs an administrator prompt approved). Updating Visual Studio closes the
-  second gap; clang-cl would close both and also restore
-  `-falign-functions=64` for benchmarking.
+- **Hardening gap under MSVC.** There's `/GS`, `/guard:cf`, `/CETCOMPAT`, ASLR
+  and STL bounds checks (`_MSVC_STL_HARDENING`, VS 17.14), but no supported
+  equivalent of `-ftrivial-auto-var-init=zero`. clang-cl would close it and
+  also restore `-falign-functions=64` for benchmarking.
 - **Shell startup cost.** A process takes tens of milliseconds to start under
   ConPTY (macOS: about one), which new tabs and splits will feel. Worth
   measuring once tabs exist.

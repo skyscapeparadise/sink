@@ -78,10 +78,12 @@ message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 if(MSVC)
     # MSVC's nearest equivalents. /GS is its stack protector (on by default;
     # stated so it can't quietly go away), /guard:cf is control-flow guard, and
-    # /CETCOMPAT opts into hardware shadow stacks where the CPU has them. MSVC
-    # has nothing like -ftrivial-auto-var-init, and its STL hardening
-    # (_MSVC_STL_HARDENING) needs VS 17.14, so those two are open gaps until
-    # the toolchain moves (see docs/windows-port.md).
+    # /CETCOMPAT opts into hardware shadow stacks where the CPU has them.
+    # _MSVC_STL_HARDENING (VS 17.14 and later) is the counterpart of libc++'s
+    # fast hardening mode: bounds checks on operator[], front(), back() and the
+    # like, which stop the program rather than read past the end. MSVC has
+    # no supported equivalent of -ftrivial-auto-var-init; that one stays open
+    # (see docs/windows-port.md).
     #
     # /utf-8: sources and string literals are UTF-8 (box drawing, emoji in the
     # tests); without it MSVC reads them in the system code page.
@@ -90,6 +92,7 @@ if(MSVC)
     add_link_options(/guard:cf /CETCOMPAT /DYNAMICBASE /HIGHENTROPYVA)
     # windows.h: no min/max macros (they break std::min), and skip the rarely
     # used parts. Windows 10 1809 is the floor: it's where ConPTY arrived.
+    add_compile_definitions(_MSVC_STL_HARDENING=1)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 NTDDI_VERSION=0x0A000006)
     # POSIX headers MSVC lacks but that have a direct equivalent (strings.h).
     include_directories(BEFORE SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/src/compat/win")
