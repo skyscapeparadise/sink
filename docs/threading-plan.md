@@ -479,3 +479,16 @@ remains. The soak itself is the test.
    control, since phase 6 removes it.
 3. Phase 5's concurrent parse-while-render fuzzer under TSan is to be done
    before 1.0. (Phase 0's TSan build and baseline were already done.)
+
+   **Done 2026-12-06**, on main at `f2a7363`, after the Windows port was
+   merged. Both runs were in the test sandbox (`tests/fuzz/sandbox_tests.sb`),
+   with a `-DSINK_TSAN=ON` build:
+   - `concurrent_parse_test` for 180 seconds: 3 panes parsing at once while
+     the main thread did 38,034 operations under their locks (reading the
+     screen, searching, selecting, scrolling, resizing, collecting titles and
+     clipboard writes). Zero ThreadSanitizer reports.
+   - `pane_lifetime_test --threaded`: 1,000 panes freed in the middle of a
+     flood while their readers were parsing. Zero reports.
+
+   To show a zero meant something, a two-thread counter race built with the
+   same `-fsanitize=thread` and run in the same sandbox was reported.
