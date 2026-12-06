@@ -1151,17 +1151,38 @@ void open_url_if_safe(const char* uri) {
 void trigger_print_dialog(const char* text_utf8) {
     @autoreleasepool {
         NSString* textStr = [NSString stringWithUTF8String:text_utf8];
-        
-        // Create an offscreen NSTextView
-        NSTextView* textView = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 468, 648)];
-        [textView setString:textStr];
-        [textView setFont:[NSFont fontWithName:@"Courier" size:10.0]];
-        
-        NSPrintInfo* printInfo = [NSPrintInfo sharedPrintInfo];
+        if (!textStr) textStr = @"";
+
+        // One-inch margins, as Windows prints, on a copy so the app's shared
+        // page setup isn't changed behind the user's back.
+        NSPrintInfo* printInfo = [[NSPrintInfo sharedPrintInfo] copy];
+        [printInfo setLeftMargin:72.0];
+        [printInfo setRightMargin:72.0];
+        [printInfo setTopMargin:72.0];
+        [printInfo setBottomMargin:72.0];
         [printInfo setHorizontalPagination:NSPrintingPaginationModeFit];
         [printInfo setVerticalPagination:NSPrintingPaginationModeAutomatic];
         [printInfo setVerticallyCentered:NO];
         [printInfo setHorizontallyCentered:NO];
+
+        // An offscreen text view as wide as the page's printable area and
+        // exactly as tall as the text, long lines wrapped. It used to be a
+        // fixed 468 x 648 points: taller than a Letter page leaves inside
+        // the default margins, so even one line printed with an empty second
+        // page after it.
+        const CGFloat width = MAX(printInfo.paperSize.width - printInfo.leftMargin - printInfo.rightMargin, 72.0);
+        NSTextView* textView = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, width, 1)];
+        [textView setTextContainerInset:NSZeroSize];
+        [[textView textContainer] setLineFragmentPadding:0];
+        [[textView textContainer] setWidthTracksTextView:YES];
+        [textView setHorizontallyResizable:NO];
+        [textView setVerticallyResizable:YES];
+        [textView setString:textStr];
+        [textView setFont:[NSFont fontWithName:@"Courier" size:10.0]];
+        NSLayoutManager* layout = [textView layoutManager];
+        [layout ensureLayoutForTextContainer:[textView textContainer]];
+        const NSRect used = [layout usedRectForTextContainer:[textView textContainer]];
+        [textView setFrameSize:NSMakeSize(width, MAX(ceil(NSMaxY(used)), 1.0))];
         
         NSPrintOperation* printOp = [NSPrintOperation printOperationWithView:textView printInfo:printInfo];
         [printOp setShowsPrintPanel:YES];
