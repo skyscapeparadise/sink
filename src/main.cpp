@@ -46,6 +46,7 @@ static void render_title_bar(AppState* state, TerminalWindow* tw);
 static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float y);
 static bool route_menu_event(AppState* state, TerminalWindow* tw, SDL_Event* event, SDL_WindowID win_id);
 static std::vector<title_bar::MenuItem> menu_items(AppState* state);
+static std::vector<title_bar::MenuItem> shell_menu_items();
 static bool tab_strip_event(AppState* state, TerminalWindow* tw, SDL_Event* event);
 #endif
 
@@ -66,6 +67,9 @@ static SDL_Semaphore* g_pty_wake = nullptr;
 // overrides it, for development. Each pane keeps the mode it started with
 // (Pane::reader_parses).
 static bool g_threaded_parse = true;
+// The shell the next new tab runs, when one was picked for it (the menu's
+// New Tab with Shell); empty for [shell]'s. Taken by create_terminal_window.
+static PTYBridge::ShellChoice g_next_shell;
 
 static void signal_pty_wake() {
     if (g_pty_wake) SDL_SignalSemaphore(g_pty_wake);
@@ -1140,6 +1144,9 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
     const int cell_px_h = static_cast<int>(std::lround(tw->cell_h * tw->display_scale));
     tw->fpane().lock()->set_cell_pixel_size(cell_px_w, cell_px_h);
     if (g_threaded_parse) pane_output::attach_reader_parser(tw->fpane());
+    // The shell picked from New Tab with Shell, for this one tab.
+    tw->fpane().pty.set_shell(g_next_shell);
+    g_next_shell = {};
     if (!tw->fpane().pty.spawn(cols, rows, inherit_cwd, cell_px_w, cell_px_h)) {
         std::cerr << "Failed to initialize PTY shell context" << std::endl;
     }
@@ -1387,6 +1394,9 @@ static void split_focused_pane(AppState* state, TerminalWindow* tw, bool vertica
     const int cell_px_h = static_cast<int>(std::lround(tw->cell_h * tw->display_scale));
     new_pane->lock()->set_cell_pixel_size(cell_px_w, cell_px_h);
     if (g_threaded_parse) pane_output::attach_reader_parser(*new_pane);
+    // A split runs the shell of the pane it splits: splitting a WSL tab
+    // gives more WSL, not the default shell.
+    new_pane->pty.set_shell(leaf->pane->pty.shell_choice());
     if (!new_pane->pty.spawn(cols, rows, inherit_cwd, cell_px_w, cell_px_h)) {
         std::cerr << "split: failed to spawn PTY for new pane" << std::endl;
         return;
@@ -2618,6 +2628,19 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
             // interrupts a fling selects the row the scroll was heading for
             // rather than the one under the pointer.
             target_tw->fpane().lock()->snap_scroll_view();
+#if defined(_WIN32)
+            // Right-clicking the title bar's +: the shells to open a tab in,
+            // as Windows Terminal's arrow beside its + offers.
+            if (event->button.button == SDL_BUTTON_RIGHT && event->button.y < get_top_offset_pts(target_tw) &&
+                title_bar::hit(target_tw->title_layout, event->button.x, event->button.y) == title_bar::Hit::NewTab) {
+                std::vector<title_bar::MenuItem> shells = shell_menu_items();
+                if (!shells.empty()) {
+                    const SDL_FRect& b = target_tw->title_layout.new_tab;
+                    title_bar::open_menu(target_tw->menu, std::move(shells), { b.x, b.y + b.h + 4 });
+                }
+                return SDL_APP_CONTINUE;
+            }
+#endif
             if (event->button.button == SDL_BUTTON_LEFT) {
                 float mx = event->button.x;
                 float my = event->button.y;
@@ -3598,6 +3621,19 @@ static title_bar::MenuItem submenu(const char* label, std::vector<title_bar::Men
     return item;
 }
 
+// The shells installed here, each opening a new tab running it: the menu's
+// New Tab with Shell, and what right-clicking the title bar's + shows.
+static std::vector<title_bar::MenuItem> shell_menu_items() {
+    std::vector<title_bar::MenuItem> items;
+    for (const PTYBridge::ShellChoice& shell : PTYBridge::installed_shells()) {
+        title_bar::MenuItem item;
+        item.label = shell.label;
+        item.action = "shell_tab:" + shell.label;
+        items.push_back(item);
+    }
+    return items;
+}
+
 // macOS's menu bar -- File, Edit, View, Window -- in a list short enough
 // for a small window: what's used most at the top, the rest grouped as
 // the menu bar groups it.
@@ -3617,10 +3653,13 @@ static std::vector<title_bar::MenuItem> menu_items(AppState* state) {
     }
     tab_with.enabled = !tab_with.submenu.empty();
     window_with.enabled = !window_with.submenu.empty();
+    title_bar::MenuItem shell_tab = submenu("New Tab with Shell", shell_menu_items());
+    shell_tab.enabled = !shell_tab.submenu.empty();
 
     std::vector<title_bar::MenuItem> items = {
         menu_item(state, "New Tab", "new_tab"),
         menu_item(state, "New Window", "new_window"),
+        shell_tab,
         tab_with,
         window_with,
         separator,
@@ -3678,6 +3717,17 @@ static void run_menu_action(AppState* state, TerminalWindow* tw, const std::stri
             SDL_PushEvent(&ev);
             return;
         }
+    }
+    if (action.rfind("shell_tab:", 0) == 0) {
+        const std::string label = action.substr(std::strlen("shell_tab:"));
+        for (const PTYBridge::ShellChoice& shell : PTYBridge::installed_shells()) {
+            if (shell.label == label) {
+                g_next_shell = shell;
+                set_new_tab_requested(true);
+                break;
+            }
+        }
+        return;
     }
     if (action == "check_for_updates") {
         win_update::check_now();

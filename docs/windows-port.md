@@ -14,7 +14,8 @@ it is on both.
   few lines. macOS keeps building at every step.
 - **Shells:** PowerShell by default, preferring PowerShell 7 (`pwsh`) when it's
   installed, otherwise Windows PowerShell 5.1. cmd, Git Bash and WSL are all
-  supported through `[shell] command`.
+  supported, as the default through `[shell] command` or for one tab from
+  the menu's New Tab with Shell.
 - **Files:** `%APPDATA%\sink` holds `sink.toml`, the shell integration and
   the stub commands: where Windows apps keep their settings. `~` in
   `sink.toml` means `%USERPROFILE%`.
@@ -294,6 +295,17 @@ Done:
       video went from 78% of a core to 4%, `sinkpool.mp4` from 46% to 3%;
       the pictures match, HDR peaks are as before, and switching HDR text
       while it plays reopens it cleanly.
+- [x] **Picking a shell from the GUI:** the menu's New Tab with Shell, and
+      right-clicking the title bar's +, list the shells installed here:
+      PowerShell 7, Windows PowerShell, Command Prompt, Git Bash (from Git
+      for Windows' own folder, not the WSL `bash` on PATH) and each WSL
+      distro registered for the user (`wsl -d <name>`; Docker Desktop's
+      left out). The pick is for that tab only, and its splits run the
+      same shell; New Tab and the + still open `[shell]`'s. cmd can't
+      start in a `\\wsl.localhost` folder, so it starts in the usual place
+      when it's opened from one. Checked by hand: Ubuntu from the +, then
+      Command Prompt from the menu (in the Ubuntu tab's folder), and a
+      split of it.
 
 Next, roughly in order:
 

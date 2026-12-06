@@ -83,6 +83,20 @@ public:
     };
     static void set_shell_settings(const ShellSettings& settings) { shell_settings_ = settings; }
 
+    // A shell picked for one terminal (the menu's New Tab with Shell), in
+    // place of [shell] command and args; [shell] env and the rest still
+    // apply. Set before spawn(); an empty path means [shell]'s.
+    struct ShellChoice {
+        std::string label;              // as the menu shows it: "PowerShell", "Ubuntu"
+        std::string path;               // the executable
+        std::vector<std::string> args;  // "-d", "Ubuntu" for a WSL distro
+    };
+    void set_shell(const ShellChoice& choice) { shell_choice_ = choice; }
+    const ShellChoice& shell_choice() const { return shell_choice_; }
+    // The shells installed on this machine, in menu order. Empty on macOS,
+    // where sink runs your login shell.
+    static std::vector<ShellChoice> installed_shells();
+
     // `command` as an executable path: as given if it has a '/', else the
     // first match on PATH, in Homebrew's folders, or among /etc/shells.
     // Empty if there's none -- a Mac app started from Finder has a short
@@ -102,6 +116,7 @@ public:
 
 private:
     std::string program_name_;
+    ShellChoice shell_choice_;
     static void (*output_notify_)();
     static bool shell_integration_enabled_;
     static ShellSettings shell_settings_;

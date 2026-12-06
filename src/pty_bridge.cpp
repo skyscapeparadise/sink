@@ -309,6 +309,8 @@ void PTYBridge::shutdown() {
     }
 }
 
+std::vector<PTYBridge::ShellChoice> PTYBridge::installed_shells() { return {}; }
+
 void PTYBridge::demo_begin() {}
 bool PTYBridge::demo_end() { return false; }  // see pty_bridge.hpp: the caller sends ^L or Enter here
 

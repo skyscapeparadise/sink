@@ -318,6 +318,66 @@ std::string PTYBridge::find_program(const std::string& command) {
     return {};
 }
 
+std::vector<PTYBridge::ShellChoice> PTYBridge::installed_shells() {
+    std::vector<ShellChoice> shells;
+    std::string root;
+    if (!win::get_env(L"SystemRoot", root)) root = "C:\\Windows";
+    const std::string system32 = root + "\\System32";
+
+    const std::string pwsh = find_program("pwsh");
+    if (!pwsh.empty()) shells.push_back({ "PowerShell", pwsh, {} });
+    const std::string powershell = system32 + "\\WindowsPowerShell\\v1.0\\powershell.exe";
+    if (file_exists(powershell)) shells.push_back({ "Windows PowerShell", powershell, {} });
+    if (file_exists(system32 + "\\cmd.exe")) shells.push_back({ "Command Prompt", system32 + "\\cmd.exe", {} });
+
+    // Git Bash: bash.exe in Git for Windows' bin. Not "bash" on PATH, which
+    // is often System32's, WSL's launcher. Git installs for all users or
+    // for one, and its cmd folder is what goes on PATH.
+    {
+        std::vector<std::string> roots;
+        std::string dir;
+        if (win::get_env(L"ProgramFiles", dir)) roots.push_back(dir + "\\Git");
+        if (win::get_env(L"LOCALAPPDATA", dir)) roots.push_back(dir + "\\Programs\\Git");
+        const std::string git = find_program("git");
+        if (!git.empty()) {
+            // ...\Git\cmd\git.exe -> ...\Git
+            const size_t cmd = git.find_last_of('\\');
+            const size_t up = cmd == std::string::npos ? std::string::npos : git.find_last_of('\\', cmd - 1);
+            if (up != std::string::npos) roots.push_back(git.substr(0, up));
+        }
+        for (const std::string& r : roots) {
+            if (file_exists(r + "\\bin\\bash.exe")) {
+                shells.push_back({ "Git Bash", r + "\\bin\\bash.exe", {} });
+                break;
+            }
+        }
+    }
+
+    // WSL: each installed distribution, by the name `wsl -d` takes, as WSL
+    // registers them for this user. Docker Desktop's own aren't shells.
+    const std::string wsl = system32 + "\\wsl.exe";
+    HKEY lxss = nullptr;
+    if (file_exists(wsl) &&
+        RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Lxss", 0, KEY_READ,
+                      &lxss) == ERROR_SUCCESS) {
+        wchar_t key[256];
+        for (DWORD i = 0;; ++i) {
+            DWORD key_len = 256;
+            if (RegEnumKeyExW(lxss, i, key, &key_len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+            wchar_t name[256];
+            DWORD size = sizeof(name);
+            if (RegGetValueW(lxss, key, L"DistributionName", RRF_RT_REG_SZ, nullptr, name, &size) != ERROR_SUCCESS) {
+                continue;
+            }
+            const std::string distro = win::narrow(name);
+            if (distro.empty() || lower(distro).rfind("docker-desktop", 0) == 0) continue;
+            shells.push_back({ distro, wsl, { "-d", distro } });
+        }
+        RegCloseKey(lxss);
+    }
+    return shells;
+}
+
 PTYBridge::PTYBridge() {}
 
 PTYBridge::~PTYBridge() {
@@ -328,8 +388,11 @@ bool PTYBridge::spawn(int cols, int rows, const std::string& cwd, int /*cell_px_
     const std::string& stub_bin = stub_bin_dir();
 
     std::string shell = default_shell();
-    const ShellSettings settings = shell_settings_;
-    if (!settings.command.empty()) {
+    ShellSettings settings = shell_settings_;
+    if (!shell_choice_.path.empty() && file_exists(shell_choice_.path)) {
+        shell = shell_choice_.path;
+        settings.args = shell_choice_.args;
+    } else if (!settings.command.empty()) {
         const std::string program = find_program(settings.command);
         if (!program.empty()) {
             shell = program;
@@ -384,7 +447,10 @@ bool PTYBridge::spawn(int cols, int rows, const std::string& cwd, int /*cell_px_
     // which is what a launch from the Start menu or Explorer gives (the
     // counterpart of macOS's Finder launching at "/"), in which case home.
     std::string start_dir;
-    if (!cwd.empty() && dir_exists(cwd)) {
+    // cmd can't start in a network path (\\wsl.localhost\..., a WSL tab's
+    // directory): it says so and starts in the Windows folder instead.
+    const bool unc_ok = program_name_ != "cmd";
+    if (!cwd.empty() && dir_exists(cwd) && (unc_ok || cwd.rfind("\\\\", 0) != 0)) {
         start_dir = cwd;
     } else if (!settings.working_directory.empty() && dir_exists(settings.working_directory)) {
         start_dir = settings.working_directory;
