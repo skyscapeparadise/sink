@@ -10,7 +10,7 @@
 ; installs, updates included, keep whichever was chosen.
 ;
 ; Built by releases/windows/build.ps1, which passes these defines:
-;   Version    0.14.1, from CMakeLists.txt; also Setup's own file version,
+;   Version    1.0.0, from CMakeLists.txt; also Setup's own file version,
 ;              which releases/publish_update.sh reads for the update feed
 ;   Stage      folder with everything that goes in the app folder
 ;   Art        folder with wizard_<percent>.bmp and small_<percent>.bmp
