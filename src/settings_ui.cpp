@@ -1171,18 +1171,15 @@ void SettingsUI::render() {
     // arbitrarily short prefix.
     float value_right_edge = 476.0f * scale; // card right edge (484) minus a small margin
 
-    // Beside the buttons: the video file, or what the kind is.
+    // Beside the buttons: the file a video, image or shader comes from (or
+    // that none is picked yet). The color and glass kinds show their color
+    // below. The rest -- pool, the gel, a gradient -- show nothing: what they
+    // are is on screen behind this window.
     const std::string kind = background_kind_label();
-    std::string bg_disp = kind == "video"        ? (video_file_.empty() ? std::string("no video picked yet") : video_file_)
-                        : kind == "pool"         ? std::string("drifting underwater")
-                        : kind == "color"        ? std::string("a solid color")
-                        : kind == "gradient"     ? std::string("a gradient")
-                        : kind == "gel"          ? std::string("a churning nebula")
-                        : kind == "clear"        ? std::string("the desktop, clear")
-                        : kind == "frosted glass" ? std::string("the desktop, frosted")
-                        : kind == "shader"       ? (shader_file_.empty() ? std::string("no shader picked yet") : shader_file_)
-                        : kind == "image"        ? (image_file_.empty() ? std::string("no image picked yet") : image_file_)
-                        : std::string("the desktop, through glass");
+    std::string bg_disp = kind == "video"  ? (video_file_.empty() ? std::string("no video picked yet") : video_file_)
+                        : kind == "shader" ? (shader_file_.empty() ? std::string("no shader picked yet") : shader_file_)
+                        : kind == "image"  ? (image_file_.empty() ? std::string("no image picked yet") : image_file_)
+                        : std::string();
     // Beside the file button when there is one, else in its place.
     float bg_value_x = (shown(1) ? 284.0f : 159.0f) * scale;
     if (uses_background_color()) {
@@ -1195,7 +1192,7 @@ void SettingsUI::render() {
         if (kind == "clear" || kind == "frosted glass") bg_disp = "tint " + bg_disp;
         bg_value_x = 197.0f * scale;
     }
-    if (kind != "gradient") {
+    if (!bg_disp.empty()) {
         bg_disp = truncate_head(bg_disp, value_right_edge - bg_value_x);
         draw_text(bg_disp, bg_value_x, text_y(128.0f, 28.0f, scale), colors_.text_primary);
     }
