@@ -186,11 +186,12 @@ void FontManager::cleanup() {
     dynamic_row_h_ = 0;
 }
 
-bool FontManager::load_font(SDL_Renderer* renderer, const std::string& font, float font_size, bool bold) {
+bool FontManager::load_font(SDL_Renderer* renderer, const std::string& font, float font_size, bool bold,
+                            int named_instance) {
     if (!initialize()) {
         return false;
     }
-    const std::optional<FaceFile> file = resolve_font(font, font_lookup_);
+    std::optional<FaceFile> file = resolve_font(font, font_lookup_);
     if (!file) {
         std::cerr << "Font not found: " << font << std::endl;
         return false;
@@ -228,6 +229,14 @@ bool FontManager::load_font(SDL_Renderer* renderer, const std::string& font, flo
     dynamic_y_ = 0;
     dynamic_row_h_ = 0;
 
+    // FreeType takes a named instance in the face number's upper 16 bits.
+    if (named_instance > 0) {
+        const FaceFile styled = { file->path, (named_instance << 16) | file->face };
+        if (TTF_Font* probe = open_face(styled, font_size)) {
+            TTF_CloseFont(probe);
+            file = styled;
+        }
+    }
     font_ = open_face(*file, font_size);
     if (!font_) {
         std::cerr << "Failed to open font " << font_path << ": " << SDL_GetError() << std::endl;

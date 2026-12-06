@@ -24,7 +24,13 @@ public:
     void cleanup();
 
     // `font` is a path or a font name (see set_font_lookup).
-    bool load_font(SDL_Renderer* renderer, const std::string& font, float font_size, bool bold = false);
+    // `named_instance` picks one of a variable font's named styles, counting
+    // from 1 in the font's own order (Mona Sans: 1 ExtraLight ... 4 Medium ...
+    // 8 Black). 0 takes the file's default, which for a variable font is
+    // whatever its designer put first. A font without that style opens at its
+    // default instead.
+    bool load_font(SDL_Renderer* renderer, const std::string& font, float font_size, bool bold = false,
+                   int named_instance = 0);
 
     // Row height as a multiple of the font size: 1.0 is one em, the compact
     // spacing terminals default to; fonts whose own line height is taller

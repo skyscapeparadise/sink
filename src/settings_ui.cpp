@@ -179,10 +179,13 @@ bool SettingsUI::open(SDL_Window* parent_window) {
 // scale changes, so the text stays sharp and the right size.
 void SettingsUI::load_ui_font(float scale) {
     font_scale_ = scale;
+    // Mona Sans is a variable font whose first style, and so its default, is
+    // ExtraLight: too thin for small text on a dark, translucent window.
+    constexpr int kMonaSansMedium = 4;
     std::string font_path = get_bundle_resource_path("MonaSans-VariableFont.ttf");
-    if (!font_manager_.load_font(renderer_, font_path, 13.0f * scale)) {
+    if (!font_manager_.load_font(renderer_, font_path, 13.0f * scale, false, kMonaSansMedium)) {
         font_path = "fonts/MonaSans-VariableFont.ttf";
-        if (!font_manager_.load_font(renderer_, font_path, 13.0f * scale)) {
+        if (!font_manager_.load_font(renderer_, font_path, 13.0f * scale, false, kMonaSansMedium)) {
             font_path = get_bundle_resource_path("MonaspaceNeon-Regular.otf");
             if (!font_manager_.load_font(renderer_, font_path, 13.0f * scale)) {
                 font_path = "fonts/MonaspaceNeon-Regular.otf";
