@@ -135,6 +135,9 @@ public:
     // Native selection anchor
     int mouse_down_col = -1;
     int mouse_down_row = -1;
+    // Lines owed to scrolling while a drag-selection is held past the pane's
+    // top or bottom edge (see the frame loop).
+    float drag_scroll_accumulator = 0.0f;
 
     // A PTY size held back while the window is still being resized; see
     // layout_pane_node(). Applied once it has stopped changing.

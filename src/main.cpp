@@ -139,6 +139,39 @@ static kitty_keyboard::Key kitty_key(const AppState* state, const SDL_KeyboardEv
     return k;
 }
 
+// Scrolls a pane while a drag-selection is held past its top or bottom edge,
+// and keeps the selection's end on the row now at that edge.
+static void drag_select_autoscroll(AppState* state, TerminalWindow* tw, Pane* pane, float dt) {
+    float mx = 0.0f, my = 0.0f;
+    const SDL_MouseButtonFlags buttons = SDL_GetMouseState(&mx, &my);
+    bool held = (buttons & SDL_BUTTON_LMASK) && SDL_GetMouseFocus() == tw->window;
+    auto g = pane->lock();
+    if (!held || !g->is_selecting()) {
+        pane->drag_scroll_accumulator = 0.0f;
+        return;
+    }
+    const float top = pane->rect.y + state->padding;
+    const float bottom = top + g->get_rows() * tw->cell_h;
+    float past = 0.0f;  // points past the edge: up is positive, toward history
+    if (my < top) past = top - my;
+    else if (my > bottom) past = -(my - bottom);
+    if (past == 0.0f) {
+        pane->drag_scroll_accumulator = 0.0f;
+        return;
+    }
+    // Lines a second: a few right at the edge, up to about a screenful a
+    // second a few rows out.
+    const float rows_past = std::abs(past) / tw->cell_h;
+    const float speed = std::min(4.0f + rows_past * 12.0f, 80.0f);
+    pane->drag_scroll_accumulator += (past > 0.0f ? speed : -speed) * dt;
+    const int lines = static_cast<int>(pane->drag_scroll_accumulator);  // toward zero
+    if (lines == 0) return;
+    pane->drag_scroll_accumulator -= static_cast<float>(lines);
+    g->scroll_view(lines);
+    const int col = static_cast<int>((mx - pane->rect.x - state->padding) / tw->cell_w);
+    g->update_selection(col, past > 0.0f ? 0 : g->get_rows() - 1);
+}
+
 // Application keypad mode (DECKPAM). The final byte each keypad key sends as
 // an SS3 sequence, which is how a full-screen app tells a keypad 1 from the 1
 // on the number row. Numeric mode sends the plain character instead, which is
@@ -2629,7 +2662,9 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
             
             {
                 auto g = target_tw->fpane().lock();
-                if (g->is_selecting()) g->update_selection(col, row);
+                // Past the top or bottom, the end stays on the edge row; the
+                // frame loop scrolls from there (drag_select_autoscroll).
+                if (g->is_selecting()) g->update_selection(col, std::clamp(row, 0, g->get_rows() - 1));
             }
         }
     } else if (event->type == SDL_EVENT_MOUSE_BUTTON_UP) {
@@ -4277,6 +4312,13 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
                     }
                 }
             }
+
+            // A drag-selection held above or below the pane scrolls it, so a
+            // selection can reach past what's on screen. Mouse motion alone
+            // can't do it: the pointer can sit still past the edge, and SDL
+            // keeps reporting it there while the button is held. Faster the
+            // further past the edge, as in Terminal.
+            drag_select_autoscroll(state, tw, pane, dt);
         }
         if (tw->has_video) {
             if (tw->fade_state == TerminalWindow::FADE_HOLD_BLACK) {
