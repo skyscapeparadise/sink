@@ -21,6 +21,9 @@
 #include <cstdlib>
 #include <sstream>
 #include <strings.h>
+#if defined(_WIN32)
+#include "win_util.hpp"
+#endif
 
 namespace config {
 
@@ -168,9 +171,9 @@ const std::vector<KeyInfo>& keys() {
           "For frosted glass: how blurred the desktop behind it is, from 0 "
           "(hardly at all) to 1 (very)." },
         { "glass.tint", Scope::Preset, KeyType::Float, 0.3, 0, 1, {},
-          "For the clear and glass backgrounds: how much of the theme's "
-          "background color is laid over them, so text stays readable. 0 is "
-          "none." },
+          "For the clear and glass backgrounds: how much of the background "
+          "color (the theme's, or colors.background) is laid over them, so "
+          "text stays readable. 0 is none." },
     };
     return k;
 }
@@ -1333,27 +1336,78 @@ std::string json_schema() {
 
 // ---- Paths -------------------------------------------------------------------
 
+namespace {
+
+bool is_separator(char c) {
+#if defined(_WIN32)
+    return c == '/' || c == '\\';
+#else
+    return c == '/';
+#endif
+}
+
+// $HOME on macOS. On Windows, %USERPROFILE%, with forward slashes like every
+// other path sink builds: HOME is usually unset there (Git Bash sets its own),
+// and std::getenv would hand back the ANSI code page's version of a non-ASCII
+// user name.
+std::string home_dir() {
+#if defined(_WIN32)
+    std::string home;
+    if (!win::get_env(L"USERPROFILE", home)) return {};
+    for (char& c : home) if (c == '\\') c = '/';
+    return home;
+#else
+    const char* home = std::getenv("HOME");
+    return home ? std::string(home) : std::string();
+#endif
+}
+
+} // namespace
+
 bool is_path(const std::string& value) {
+#if defined(_WIN32)
+    // C:\Users\... and C:/Users/..., as well as anything with a separator.
+    if (value.size() >= 2 && value[1] == ':') return true;
+    if (value.find('\\') != std::string::npos) return true;
+#endif
     return value.find('/') != std::string::npos || (!value.empty() && value[0] == '~');
 }
 
 std::string expand_home(const std::string& path) {
-    const char* home = std::getenv("HOME");
-    if (!home || path.empty() || path[0] != '~') return path;
+    const std::string home = home_dir();
+    if (home.empty() || path.empty() || path[0] != '~') return path;
     if (path.size() == 1) return home;
-    if (path[1] == '/') return std::string(home) + path.substr(1);
+    if (is_separator(path[1])) return home + path.substr(1);
     return path;  // ~otheruser/... is left alone
 }
 
 std::string contract_home(const std::string& path) {
-    const char* home = std::getenv("HOME");
-    if (!home || !*home) return path;
-    const std::string h(home);
+    const std::string h = home_dir();
+    if (h.empty()) return path;
+#if defined(_WIN32)
+    // Drive letters and folder names compare case-insensitively on Windows,
+    // and the path may use either separator.
+    auto same = [](char a, char b) {
+        if (is_separator(a) && is_separator(b)) return true;
+        return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+    };
+    auto prefix_is_home = [&] {
+        if (path.size() < h.size()) return false;
+        for (size_t i = 0; i < h.size(); ++i) if (!same(path[i], h[i])) return false;
+        return true;
+    };
+    if (path.size() == h.size() && prefix_is_home()) return "~";
+    if (path.size() > h.size() && prefix_is_home() && is_separator(path[h.size()])) {
+        return "~/" + path.substr(h.size() + 1);
+    }
+    return path;
+#else
     if (path == h) return "~";
     if (path.size() > h.size() && path.compare(0, h.size(), h) == 0 && path[h.size()] == '/') {
         return "~" + path.substr(h.size());
     }
     return path;
+#endif
 }
 
 // ---- Writing values ------------------------------------------------------------

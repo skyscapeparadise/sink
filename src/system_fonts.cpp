@@ -119,12 +119,238 @@ std::optional<Found> find(const std::string& name) {
     return found_from(match.ref);
 }
 
+// macOS falls back through a fixed list of its own faces (font_manager.cpp).
+std::optional<Found> fallback_for(char32_t) { return std::nullopt; }
+
+} // namespace system_fonts
+
+#elif defined(_WIN32)
+
+#include "win_util.hpp"
+
+#include <dwrite_2.h>
+
+#include <vector>
+
+namespace system_fonts {
+namespace {
+
+// Releases a COM object when it goes out of scope.
+template <typename T>
+struct Com {
+    T* p = nullptr;
+    Com() = default;
+    Com(const Com&) = delete;
+    Com& operator=(const Com&) = delete;
+    ~Com() { if (p) p->Release(); }
+    T** put() { return &p; }
+    T* operator->() const { return p; }
+    explicit operator bool() const { return p != nullptr; }
+};
+
+IDWriteFactory2* factory() {
+    // Shared, for the life of the process: DirectWrite caches the system's
+    // font list in it, which is what makes the lookups below quick.
+    static IDWriteFactory2* f = [] {
+        IDWriteFactory2* made = nullptr;
+        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory2),
+                            reinterpret_cast<IUnknown**>(&made));
+        return made;
+    }();
+    return f;
+}
+
+// The English name if there is one, or the first.
+std::string name_from(IDWriteLocalizedStrings* names) {
+    if (!names || names->GetCount() == 0) return {};
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    names->FindLocaleName(L"en-us", &index, &exists);
+    if (!exists) index = 0;
+    UINT32 len = 0;
+    if (FAILED(names->GetStringLength(index, &len))) return {};
+    std::wstring s(len + 1, L'\0');
+    if (FAILED(names->GetString(index, s.data(), len + 1))) return {};
+    s.resize(len);
+    return win::narrow(s);
+}
+
+// The file a font is in, and which face of it. Fonts that aren't files on
+// this machine (cloud fonts not yet downloaded) aren't anything sink can
+// open, so they're skipped.
+std::optional<Found> found_from(IDWriteFont* font) {
+    Com<IDWriteFontFace> face;
+    if (!font || FAILED(font->CreateFontFace(face.put()))) return std::nullopt;
+    UINT32 count = 0;
+    if (FAILED(face->GetFiles(&count, nullptr)) || count < 1) return std::nullopt;
+    std::vector<IDWriteFontFile*> files(count, nullptr);
+    if (FAILED(face->GetFiles(&count, files.data()))) return std::nullopt;
+    std::optional<Found> found;
+    Com<IDWriteFontFileLoader> loader;
+    Com<IDWriteLocalFontFileLoader> local;
+    const void* key = nullptr;
+    UINT32 key_size = 0, len = 0;
+    if (SUCCEEDED(files[0]->GetLoader(loader.put())) &&
+        SUCCEEDED(loader->QueryInterface(__uuidof(IDWriteLocalFontFileLoader), reinterpret_cast<void**>(local.put()))) &&
+        SUCCEEDED(files[0]->GetReferenceKey(&key, &key_size)) &&
+        SUCCEEDED(local->GetFilePathLengthFromKey(key, key_size, &len))) {
+        std::wstring path(len + 1, L'\0');
+        if (SUCCEEDED(local->GetFilePathFromKey(key, key_size, path.data(), len + 1))) {
+            path.resize(len);
+            Found f;
+            f.path = win::narrow(path);
+            Com<IDWriteFontFamily> family;
+            Com<IDWriteLocalizedStrings> family_names, face_names;
+            if (SUCCEEDED(font->GetFontFamily(family.put())) && SUCCEEDED(family->GetFamilyNames(family_names.put()))) {
+                f.family = name_from(family_names.p);
+            }
+            if (SUCCEEDED(font->GetFaceNames(face_names.put()))) f.style = name_from(face_names.p);
+            f.face = static_cast<int>(face->GetIndex());
+            found = f;
+        }
+    }
+    for (IDWriteFontFile* file : files) if (file) file->Release();
+    return found;
+}
+
+// Whether `font`'s full or PostScript name is `name`, regardless of case.
+bool has_name(IDWriteFont* font, const std::wstring& name) {
+    for (DWRITE_INFORMATIONAL_STRING_ID id : { DWRITE_INFORMATIONAL_STRING_FULL_NAME,
+                                               DWRITE_INFORMATIONAL_STRING_POSTSCRIPT_NAME }) {
+        Com<IDWriteLocalizedStrings> strings;
+        BOOL exists = FALSE;
+        if (FAILED(font->GetInformationalStrings(id, strings.put(), &exists)) || !exists) continue;
+        for (UINT32 i = 0; i < strings->GetCount(); ++i) {
+            UINT32 len = 0;
+            if (FAILED(strings->GetStringLength(i, &len))) continue;
+            std::wstring s(len + 1, L'\0');
+            if (FAILED(strings->GetString(i, s.data(), len + 1))) continue;
+            s.resize(len);
+            if (_wcsicmp(s.c_str(), name.c_str()) == 0) return true;
+        }
+    }
+    return false;
+}
+
+// The text DirectWrite's font fallback looks at: one character, in no
+// particular language. (It asks through this interface rather than taking
+// a string.)
+class OneCharacter final : public IDWriteTextAnalysisSource {
+public:
+    explicit OneCharacter(std::wstring text) : text_(std::move(text)) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        if (iid == __uuidof(IUnknown) || iid == __uuidof(IDWriteTextAnalysisSource)) {
+            *out = static_cast<IDWriteTextAnalysisSource*>(this);
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    // Lives on the stack for one call; nothing keeps it.
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE GetTextAtPosition(UINT32 pos, const WCHAR** text, UINT32* len) override {
+        *text = pos < text_.size() ? text_.data() + pos : nullptr;
+        *len = pos < text_.size() ? static_cast<UINT32>(text_.size()) - pos : 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetTextBeforePosition(UINT32 pos, const WCHAR** text, UINT32* len) override {
+        *text = pos > 0 && pos <= text_.size() ? text_.data() : nullptr;
+        *len = pos <= text_.size() ? pos : 0;
+        return S_OK;
+    }
+    DWRITE_READING_DIRECTION STDMETHODCALLTYPE GetParagraphReadingDirection() override {
+        return DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
+    }
+    HRESULT STDMETHODCALLTYPE GetLocaleName(UINT32 pos, UINT32* len, const WCHAR** locale) override {
+        *locale = L"";
+        *len = static_cast<UINT32>(text_.size()) - (pos < text_.size() ? pos : static_cast<UINT32>(text_.size()));
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetNumberSubstitution(UINT32 pos, UINT32* len, IDWriteNumberSubstitution** sub) override {
+        *sub = nullptr;
+        *len = static_cast<UINT32>(text_.size()) - (pos < text_.size() ? pos : static_cast<UINT32>(text_.size()));
+        return S_OK;
+    }
+private:
+    std::wstring text_;
+};
+
+} // namespace
+
+std::optional<Found> find(const std::string& name) {
+    IDWriteFactory2* f = factory();
+    if (name.empty() || !f) return std::nullopt;
+    Com<IDWriteFontCollection> fonts;
+    if (FAILED(f->GetSystemFontCollection(fonts.put(), FALSE))) return std::nullopt;
+    const std::wstring wname = win::widen(name);
+
+    // A family (DirectWrite matches the name regardless of case): its most
+    // regular face.
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    if (SUCCEEDED(fonts->FindFamilyName(wname.c_str(), &index, &exists)) && exists) {
+        Com<IDWriteFontFamily> family;
+        Com<IDWriteFont> font;
+        if (SUCCEEDED(fonts->GetFontFamily(index, family.put())) &&
+            SUCCEEDED(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                                   DWRITE_FONT_STYLE_NORMAL, font.put()))) {
+            if (std::optional<Found> found = found_from(font.p)) return found;
+        }
+    }
+
+    // A full or PostScript name: every face has to be asked.
+    for (UINT32 i = 0; i < fonts->GetFontFamilyCount(); ++i) {
+        Com<IDWriteFontFamily> family;
+        if (FAILED(fonts->GetFontFamily(i, family.put()))) continue;
+        for (UINT32 j = 0; j < family->GetFontCount(); ++j) {
+            Com<IDWriteFont> font;
+            if (FAILED(family->GetFont(j, font.put()))) continue;
+            if (font->GetSimulations() != DWRITE_FONT_SIMULATIONS_NONE) continue;  // made up, not a face
+            if (has_name(font.p, wname)) return found_from(font.p);
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<Found> fallback_for(char32_t codepoint) {
+    IDWriteFactory2* f = factory();
+    if (!f) return std::nullopt;
+    Com<IDWriteFontFallback> fallback;
+    Com<IDWriteFontCollection> fonts;
+    if (FAILED(f->GetSystemFontFallback(fallback.put())) || FAILED(f->GetSystemFontCollection(fonts.put(), FALSE))) {
+        return std::nullopt;
+    }
+    std::wstring text;
+    if (codepoint >= 0x10000) {
+        const char32_t v = codepoint - 0x10000;
+        text += static_cast<wchar_t>(0xD800 + (v >> 10));
+        text += static_cast<wchar_t>(0xDC00 + (v & 0x3FF));
+    } else {
+        text += static_cast<wchar_t>(codepoint);
+    }
+    OneCharacter source(text);
+    UINT32 mapped_length = 0;
+    Com<IDWriteFont> font;
+    FLOAT scale = 1.0f;
+    if (FAILED(fallback->MapCharacters(&source, 0, static_cast<UINT32>(text.size()), fonts.p, nullptr,
+                                       DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                       DWRITE_FONT_STRETCH_NORMAL, &mapped_length, font.put(), &scale)) ||
+        !font) {
+        return std::nullopt;
+    }
+    BOOL has = FALSE;
+    if (FAILED(font->HasCharacter(static_cast<UINT32>(codepoint), &has)) || !has) return std::nullopt;
+    return found_from(font.p);
+}
+
 } // namespace system_fonts
 
 #else
 
 namespace system_fonts {
 std::optional<Found> find(const std::string&) { return std::nullopt; }
+std::optional<Found> fallback_for(char32_t) { return std::nullopt; }
 }
 
 #endif

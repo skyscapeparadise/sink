@@ -27,6 +27,9 @@
 #include "video_engine.hpp"
 #include "key_bindings.hpp"
 #include "keybindings.hpp"
+#if defined(_WIN32)
+#include "title_bar.hpp"
+#endif
 
 // One shell session: grid + PTY + parser and all the per-session input and
 // pacing state that used to live directly on TerminalWindow. A window shows
@@ -299,6 +302,17 @@ struct TerminalWindow {
     // get_top_offset_pts): unlike an actual window resize, that doesn't
     // fire SDL_EVENT_WINDOW_RESIZED, so it's polled once a frame instead.
     float last_top_offset_pts = -1.0f;
+
+#if defined(_WIN32)
+    // sink's own title bar (title_bar.hpp): its font, kept for the renderer
+    // and size it was loaded for, and where everything in it was last laid
+    // out, for clicks.
+    FontManager title_font;
+    SDL_Renderer* title_font_renderer = nullptr;
+    float title_font_px = 0.0f;
+    title_bar::Layout title_layout;
+    title_bar::Menu menu;  // the menu button's, while it's open
+#endif
 
     // Focused-pane accessor. The vast majority of call sites (keyboard
     // input, clipboard, prompt editing) act on the focused pane; mouse and

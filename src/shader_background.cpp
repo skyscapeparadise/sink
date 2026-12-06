@@ -1,8 +1,12 @@
 #include "shader_background.hpp"
 
+#include "gpu_shader.hpp"
 #include "user_shader.hpp"
 
 #include <sys/stat.h>
+#if defined(_WIN32)
+#include "win_util.hpp"
+#endif
 
 #include <cmath>
 #include <cstring>
@@ -14,9 +18,18 @@
 namespace {
 
 int64_t mtime_of(const std::string& path) {
+#if defined(_WIN32)
+    // Through the wide-character API, so a non-ASCII path works.
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    if (!GetFileAttributesExW(win::widen(path).c_str(), GetFileExInfoStandard, &info)) return 0;
+    const int64_t ticks = (static_cast<int64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) |
+                          info.ftLastWriteTime.dwLowDateTime;
+    return ticks * 100;  // FILETIME counts 100ns
+#else
     struct stat st;
     if (stat(path.c_str(), &st) != 0) return 0;
     return static_cast<int64_t>(st.st_mtimespec.tv_sec) * 1000000000 + st.st_mtimespec.tv_nsec;
+#endif
 }
 
 } // namespace
@@ -43,16 +56,19 @@ bool ShaderBackground::load(SDL_Renderer* renderer, const std::string& path, boo
     linear_colorspace_ = linear_colorspace;
     mtime_ns_ = mtime_of(path);
     last_check_ms_ = SDL_GetTicks();
-    const std::string name = path.substr(path.rfind('/') == std::string::npos ? 0 : path.rfind('/') + 1);
+    const std::string name = path.substr(path.find_last_of("/\\") == std::string::npos ? 0 : path.find_last_of("/\\") + 1);
 
     device_ = SDL_GetGPURendererDevice(renderer);
-    if (!device_ || !(SDL_GetGPUShaderFormats(device_) & SDL_GPU_SHADERFORMAT_MSL)) {
+    if (!device_) {
         error_ = "shader backgrounds need the GPU renderer";
-        device_ = nullptr;
         return false;
     }
 
+#if defined(_WIN32)
+    std::ifstream in(win::widen(path), std::ios::binary);  // a UTF-8 path, not the ANSI code page's
+#else
     std::ifstream in(path, std::ios::binary);
+#endif
     if (!in) {
         error_ = "can't read " + name;
         return false;
@@ -65,18 +81,10 @@ bool ShaderBackground::load(SDL_Renderer* renderer, const std::string& path, boo
         return false;
     }
 
-    SDL_GPUShaderCreateInfo info;
-    SDL_zero(info);
-    info.format = SDL_GPU_SHADERFORMAT_MSL;
-    info.code = reinterpret_cast<const Uint8*>(c.msl.c_str());
-    info.code_size = c.msl.size();
-    info.entrypoint = "main0";
-    info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-    info.num_samplers = 1;
-    info.num_uniform_buffers = 1;
-    shader_ = SDL_CreateGPUShader(device_, &info);
+    std::string error;
+    shader_ = gpu_shader::create_fragment(device_, c.spirv, 1, 1, &error);
     if (!shader_) {
-        error_ = name + ": Metal didn't accept it: " + SDL_GetError();
+        error_ = name + ": the GPU didn't accept it: " + error;
         return false;
     }
     SDL_GPURenderStateCreateInfo state_info;
@@ -129,7 +137,11 @@ void ShaderBackground::draw(SDL_Renderer* renderer, const Frame& f) {
     in.mouse[1] = f.mouse_y;
     const std::time_t now = std::time(nullptr);
     std::tm local;
+#if defined(_WIN32)
+    localtime_s(&local, &now);
+#else
     localtime_r(&now, &local);
+#endif
     in.date[0] = static_cast<float>(local.tm_year + 1900);
     in.date[1] = static_cast<float>(local.tm_mon);
     in.date[2] = static_cast<float>(local.tm_mday);
@@ -137,6 +149,7 @@ void ShaderBackground::draw(SDL_Renderer* renderer, const Frame& f) {
     in.exposure = f.exposure;
     in.hue_degrees = f.hue_degrees;
     in.linear_output = linear_colorspace_ ? 1.0f : 0.0f;
+    in.sdr_white = gpu_shader::target_sdr_white(renderer);
 
     SDL_SetGPURenderStateFragmentUniforms(state_, 0, &in, sizeof(in));
     SDL_SetGPURenderState(renderer, state_);

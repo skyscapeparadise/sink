@@ -47,3 +47,44 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build -LE integration --output-on-failure
+
+  windows:
+    # Windows Server 2025 on x64: Visual Studio 2022, Git Bash and MSYS2 (at
+    # C:\msys64) are preinstalled. See docs/windows-port.md.
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash  # Git Bash, as the build scripts expect
+    steps:
+      - uses: actions/checkout@v4
+
+      # FFmpeg's configure and make run in MSYS2 (vendor/build_ffmpeg_windows.sh).
+      - name: Install MSYS2 tools
+        run: /c/msys64/usr/bin/bash -lc "pacman -S --noconfirm --needed make nasm diffutils pkgconf"
+
+      - name: Cache vendored dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            vendor/zlib
+            vendor/sdl3
+            vendor/sdl3_image
+            vendor/textstack
+            vendor/shaderc
+            vendor/ffmpeg
+            vendor/conpty
+            vendor/.cache
+          key: vendor-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vendor/build_*.sh', 'vendor/patches/*') }}
+          restore-keys: vendor-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build dependencies
+        run: ./vendor/build_windows_deps.sh && ./vendor/build_ffmpeg_windows.sh
+
+      - name: Build
+        run: |
+          cmake -S . -B build-win -G "Visual Studio 17 2022" -A x64
+          cmake --build build-win --config Release --parallel -- -v:minimal -nologo
+
+      - name: Test
+        run: ctest --test-dir build-win -C Release -LE integration --output-on-failure

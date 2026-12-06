@@ -8,9 +8,27 @@
 #include <algorithm>
 #include <SDL3_image/SDL_image.h>
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)  // platform_win.cpp on Windows
 #include "macos_menu.h"
 #endif
+#if defined(_WIN32)
+#include "win_frame.hpp"
+#endif
+
+// Settings lays itself out in points and draws at the display's scale. SDL
+// works in points on macOS, but in pixels on Windows -- window sizes and mouse
+// positions both -- so there the size goes out multiplied by the scale and
+// the pointer comes back divided by it (process_event). On macOS this is
+// SDL_SetWindowSize as it always was.
+static void set_window_size_pts(SDL_Window* window, float w, float h) {
+#if defined(_WIN32)
+    float s = SDL_GetWindowDisplayScale(window);
+    if (s <= 0.0f) s = 1.0f;
+    SDL_SetWindowSize(window, static_cast<int>(std::lround(w * s)), static_cast<int>(std::lround(h * s)));
+#else
+    SDL_SetWindowSize(window, static_cast<int>(w), static_cast<int>(h));
+#endif
+}
 
 // Static callbacks for file dialogs.
 static void background_dialog_callback(void* userdata, const char* const* filelist, int filter) {
@@ -68,17 +86,28 @@ bool SettingsUI::open(SDL_Window* parent_window) {
 
     parent_ = parent_window;
     
-    // Create settings window (500x640, High-DPI enabled)
+    // Create settings window (500x640, High-DPI enabled). Hidden on Windows
+    // until it's been sized and given its dark title bar, below.
+#if defined(_WIN32)
+    const SDL_WindowFlags platform_flags = SDL_WINDOW_HIDDEN;
+#else
+    const SDL_WindowFlags platform_flags = 0;
+#endif
     window_ = SDL_CreateWindow(
         "sink settings",
         500, static_cast<int>(kWindowH + (has_kind_row() ? 0.0f : -kKindRowH)),
-        SDL_WINDOW_HIGH_PIXEL_DENSITY
+        SDL_WINDOW_HIGH_PIXEL_DENSITY | platform_flags
     );
 
     if (!window_) {
         std::cerr << "Failed to create Settings window: " << SDL_GetError() << std::endl;
         return false;
     }
+#if defined(_WIN32)
+    set_window_size_pts(window_, 500.0f, kWindowH + (has_kind_row() ? 0.0f : -kKindRowH));
+    win_frame::use_standard_frame(window_);
+    SDL_ShowWindow(window_);
+#endif
 
     renderer_ = SDL_CreateRenderer(window_, nullptr);
     if (!renderer_) {
@@ -94,25 +123,12 @@ bool SettingsUI::open(SDL_Window* parent_window) {
     // system font, so this still renders for every user even if it's missing.
     float scale = SDL_GetWindowDisplayScale(window_);
     if (scale <= 0.0f) scale = 1.0f;
-    std::string font_path = get_bundle_resource_path("MonaSans-VariableFont.ttf");
-    if (!font_manager_.load_font(renderer_, font_path, 13.0f * scale)) {
-        font_path = "fonts/MonaSans-VariableFont.ttf";
-        if (!font_manager_.load_font(renderer_, font_path, 13.0f * scale)) {
-            font_path = get_bundle_resource_path("MonaspaceNeon-Regular.otf");
-            if (!font_manager_.load_font(renderer_, font_path, 13.0f * scale)) {
-                font_path = "fonts/MonaspaceNeon-Regular.otf";
-                if (!font_manager_.load_font(renderer_, font_path, 13.0f * scale)) {
-                    font_path = "/System/Library/Fonts/SFNSMono.ttf";
-                    font_manager_.load_font(renderer_, font_path, 13.0f * scale);
-                }
-            }
-        }
-    }
+    load_ui_font(scale);
 
     // Load SVG logo textures
     std::string sink_logo_path = "logos/sinklogo.svg";
     std::string rain_logo_path = "logos/rainlogo.svg";
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)  // the app's resources (platform_win.cpp on Windows)
     std::string resolved_sink = get_bundle_resource_path("sinklogo.svg");
     FILE* f_sl = fopen(resolved_sink.c_str(), "r");
     if (f_sl) { fclose(f_sl); sink_logo_path = resolved_sink; }
@@ -159,6 +175,26 @@ bool SettingsUI::open(SDL_Window* parent_window) {
     return true;
 }
 
+// Settings' font at `scale` pixels per point (see open()). Again whenever the
+// scale changes, so the text stays sharp and the right size.
+void SettingsUI::load_ui_font(float scale) {
+    font_scale_ = scale;
+    std::string font_path = get_bundle_resource_path("MonaSans-VariableFont.ttf");
+    if (!font_manager_.load_font(renderer_, font_path, 13.0f * scale)) {
+        font_path = "fonts/MonaSans-VariableFont.ttf";
+        if (!font_manager_.load_font(renderer_, font_path, 13.0f * scale)) {
+            font_path = get_bundle_resource_path("MonaspaceNeon-Regular.otf");
+            if (!font_manager_.load_font(renderer_, font_path, 13.0f * scale)) {
+                font_path = "fonts/MonaspaceNeon-Regular.otf";
+                if (!font_manager_.load_font(renderer_, font_path, 13.0f * scale)) {
+                    font_path = "/System/Library/Fonts/SFNSMono.ttf";
+                    font_manager_.load_font(renderer_, font_path, 13.0f * scale);
+                }
+            }
+        }
+    }
+}
+
 void SettingsUI::close() {
     close_picker();
     if (editing_name_ && window_) {
@@ -194,19 +230,37 @@ void SettingsUI::set_paths(const std::string& bg_path, const std::string& font_p
     for (auto& btn : buttons_) {
         if (btn.id == BG_KIND_BTN) btn.label = kind;
         if (btn.id == 1) btn.label = select_label(kind);
+        if (btn.id == COLOR_RESET) btn.rect = color_reset_rect(kind);
     }
     // A kind with controls of its own has a row for them; the others don't,
     // and everything below moves up rather than leave a gap.
     const float shift = has_kind_row() ? 0.0f : -kKindRowH;
     if (window_ && shift != shift_) {
         init_layout();
-        SDL_SetWindowSize(window_, 500, static_cast<int>(kWindowH + shift_));
+        set_window_size_pts(window_, 500.0f, kWindowH + shift_);
     }
 }
 
 bool SettingsUI::has_kind_row() const {
     const std::string kind = background_kind_label();
-    return kind == "video" || kind == "image" || kind == "color" || kind == "gradient" || kind == "frosted glass";
+    return kind == "video" || kind == "image" || kind == "color" || kind == "gradient" || kind == "clear" ||
+           kind == "frosted glass";
+}
+
+// The background color's reset button: the whole second row for a color
+// background; at its right end for the glass, where frosted glass's
+// roughness slider has the left.
+SDL_FRect SettingsUI::color_reset_rect(const std::string& kind) {
+    if (kind == "clear" || kind == "frosted glass") return {324.0f, 164.0f, 152.0f, 28.0f};
+    return {24.0f, 164.0f, 250.0f, 28.0f};
+}
+
+// The kinds the background color shows in: as the color itself, or as the
+// tint over the desktop with the glass (the color covering glass.tint of
+// it). A black tint just dims the desktop.
+bool SettingsUI::uses_background_color() const {
+    const std::string kind = background_kind_label();
+    return kind == "color" || kind == "clear" || kind == "frosted glass";
 }
 
 void SettingsUI::set_shader_file(const std::string& path) {
@@ -262,7 +316,7 @@ bool SettingsUI::shown(int id) const {
     // the built-in one), images and shaders.
     if (id == 1) return kind == "video" || kind == "image" || kind == "shader";
     if (id == FIT_BTN) return fit_applies();  // only videos and images have a shape to fit
-    if (id == COLOR_SWATCH || id == COLOR_RESET) return color;
+    if (id == COLOR_SWATCH || id == COLOR_RESET) return uses_background_color();
     if (id >= GRADIENT_STOP && id < GRADIENT_STOP + 8) {
         return gradient && id - GRADIENT_STOP < static_cast<int>(gradient_stops_.size());
     }
@@ -674,7 +728,10 @@ void SettingsUI::init_layout() {
     // The background card's second row: what the kind has to set.
     button(FIT_BTN, "fit: " + background_fit_, 24.0f, 164.0f, 250.0f);
     button(COLOR_SWATCH, "", 159.0f, 128.0f, 28.0f);
-    button(COLOR_RESET, "use theme's color", 24.0f, 164.0f, 250.0f);
+    {
+        const SDL_FRect r = color_reset_rect(background_kind_label());
+        button(COLOR_RESET, "use theme's color", r.x, r.y, r.w);
+    }
     for (int i = 0; i < 8; ++i) button(GRADIENT_STOP + i, "", 159.0f + i * 34.0f, 128.0f, 28.0f);
     button(GRADIENT_REMOVE, "-", 431.0f, 128.0f, 20.0f);
     button(GRADIENT_ADD, "+", 456.0f, 128.0f, 20.0f);
@@ -737,8 +794,34 @@ void SettingsUI::update_slider_value(int slider_id, float mouse_x) {
     }
 }
 
-void SettingsUI::process_event(const SDL_Event& event) {
+void SettingsUI::process_event(const SDL_Event& sdl_event) {
     if (!window_) return;
+
+#if defined(_WIN32)
+    // Pointer positions from SDL's pixels into the points Settings works in
+    // (see set_window_size_pts). Only this window's events.
+    SDL_Event event = sdl_event;
+    if (SDL_GetWindowFromEvent(&event) == window_) {
+        float s = SDL_GetWindowDisplayScale(window_);
+        if (s <= 0.0f) s = 1.0f;
+        switch (event.type) {
+        case SDL_EVENT_MOUSE_MOTION:
+            event.motion.x /= s; event.motion.y /= s; event.motion.xrel /= s; event.motion.yrel /= s;
+            break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            event.button.x /= s; event.button.y /= s;
+            break;
+        case SDL_EVENT_MOUSE_WHEEL:
+            event.wheel.mouse_x /= s; event.wheel.mouse_y /= s;
+            break;
+        default:
+            break;
+        }
+    }
+#else
+    const SDL_Event& event = sdl_event;
+#endif
 
     Uint32 our_win_id = SDL_GetWindowID(window_);
     if (picker_.open && picker_event(event)) return;
@@ -1022,6 +1105,10 @@ void SettingsUI::render() {
 
     float scale = SDL_GetWindowDisplayScale(window_);
     if (scale <= 0.0f) scale = 1.0f;
+    // Windows' zoom changed, or the window moved to a display with another
+    // scale: the layout follows by itself (it's in points), the font has to
+    // be rasterized again.
+    if (std::fabs(scale - font_scale_) > 0.01f) load_ui_font(scale);
 
     // Draw underwater sunlight glow gradient at the top of the settings window
     {
@@ -1098,12 +1185,14 @@ void SettingsUI::render() {
                         : std::string("the desktop, through glass");
     // Beside the file button when there is one, else in its place.
     float bg_value_x = (shown(1) ? 284.0f : 159.0f) * scale;
-    if (kind == "color") {
-        // Beside the swatch: its hex, and whose color it is.
+    if (uses_background_color()) {
+        // Beside the swatch: its hex, and whose color it is -- over glass,
+        // what it tints.
         char hex[8];
         auto byte = [](float v) { return static_cast<int>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
         std::snprintf(hex, sizeof(hex), "#%02x%02x%02x", byte(bg_color_.r), byte(bg_color_.g), byte(bg_color_.b));
         bg_disp = std::string(hex) + (bg_color_custom_ ? "" : "  (the theme's)");
+        if (kind == "clear" || kind == "frosted glass") bg_disp = "tint " + bg_disp;
         bg_value_x = 197.0f * scale;
     }
     if (kind != "gradient") {

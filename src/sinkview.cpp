@@ -2,8 +2,13 @@
 
 #include "picture.hpp"
 
+#if defined(_WIN32)
+#include "win_util.hpp"
+#include <io.h>
+#else
 #include <sys/ioctl.h>
 #include <unistd.h>
+#endif
 #include <zlib.h>
 
 #include <algorithm>
@@ -57,8 +62,72 @@ struct Window {
     int cell_w = 8, cell_h = 16;  // pixels; a guess when the terminal doesn't say
 };
 
+#if defined(_WIN32)
+// The cell size in pixels, asked of the terminal (CSI 16 t, answered
+// CSI 6 ; height ; width t), since ConPTY carries no pixel size. False when
+// there's no console, or no answer within a moment.
+bool ask_cell_size(int& cell_w, int& cell_h) {
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD in_mode = 0, out_mode = 0;
+    if (!GetConsoleMode(in, &in_mode) || !GetConsoleMode(out, &out_mode)) return false;
+    SetConsoleMode(in, ENABLE_VIRTUAL_TERMINAL_INPUT);  // the answer as typed text, not echoed
+    SetConsoleMode(out, out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    DWORD written = 0;
+    WriteConsoleA(out, "\x1b[16t", 5, &written, nullptr);
+
+    std::string reply;
+    const ULONGLONG deadline = GetTickCount64() + 300;
+    while (reply.size() < 32 && (reply.empty() || reply.back() != 't')) {
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline || WaitForSingleObject(in, static_cast<DWORD>(deadline - now)) != WAIT_OBJECT_0) break;
+        INPUT_RECORD records[32];
+        DWORD n = 0;
+        if (!ReadConsoleInputW(in, records, 32, &n)) break;
+        for (DWORD i = 0; i < n; ++i) {
+            const KEY_EVENT_RECORD& k = records[i].Event.KeyEvent;
+            if (records[i].EventType == KEY_EVENT && k.bKeyDown && k.uChar.UnicodeChar) {
+                reply += static_cast<char>(k.uChar.UnicodeChar);
+            }
+        }
+    }
+    SetConsoleMode(in, in_mode);
+    SetConsoleMode(out, out_mode);
+
+    int h = 0, wpx = 0;
+    const size_t at = reply.find("\x1b[6;");
+    if (at == std::string::npos || std::sscanf(reply.c_str() + at, "\x1b[6;%d;%dt", &h, &wpx) != 2) return false;
+    if (h <= 0 || wpx <= 0) return false;
+    cell_w = wpx;
+    cell_h = h;
+    return true;
+}
+#endif
+
 Window window_size() {
     Window w;
+#if defined(_WIN32)
+    // The console's size in cells; the cell size in pixels from the terminal.
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    for (DWORD which : { STD_OUTPUT_HANDLE, STD_ERROR_HANDLE }) {
+        if (GetConsoleScreenBufferInfo(GetStdHandle(which), &info)) {
+            w.cols = info.srWindow.Right - info.srWindow.Left + 1;
+            w.rows = info.srWindow.Bottom - info.srWindow.Top + 1;
+            break;
+        }
+    }
+    // From WSL, where sinkview's output is a pipe, sink's integration asks
+    // the terminal itself and passes the answer on ("width,height").
+    std::string given;
+    int gw = 0, gh = 0;
+    if (win::get_env(L"SINK_VIEW_CELL", given) && std::sscanf(given.c_str(), "%d,%d", &gw, &gh) == 2 && gw > 0 &&
+        gh > 0) {
+        w.cell_w = gw;
+        w.cell_h = gh;
+    } else {
+        ask_cell_size(w.cell_w, w.cell_h);
+    }
+#else
     struct winsize ws {};
     for (int fd : { STDOUT_FILENO, STDERR_FILENO, STDIN_FILENO }) {
         if (ioctl(fd, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0 && ws.ws_row > 0) {
@@ -71,6 +140,7 @@ Window window_size() {
             break;
         }
     }
+#endif
     return w;
 }
 
@@ -78,7 +148,7 @@ Window window_size() {
 bool show(const picture::Source& src, const std::string& name) {
     int w = 0, h = 0;
     if (!src.ok()) {
-        std::cerr << "sinkview: " << name << " isn't a picture macOS can open" << std::endl;
+        std::cerr << "sinkview: " << name << " isn't a picture this computer can open" << std::endl;
         return false;
     }
     if (!src.size(w, h)) {
@@ -181,7 +251,11 @@ int run(const std::vector<std::string>& args) {
         files.push_back(a);
     }
     if (files.empty()) {
+#if defined(_WIN32)
+        if (_isatty(_fileno(stdin))) {
+#else
         if (isatty(STDIN_FILENO)) {
+#endif
             usage(std::cerr);
             return 2;
         }
@@ -190,7 +264,11 @@ int run(const std::vector<std::string>& args) {
     }
     int status = 0;
     for (const std::string& file : files) {
+#if defined(_WIN32)
+        if (_waccess(win::widen(file).c_str(), 04) != 0) {
+#else
         if (access(file.c_str(), R_OK) != 0) {
+#endif
             std::cerr << "sinkview: can't open " << file << std::endl;
             status = 1;
             continue;

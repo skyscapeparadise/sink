@@ -35,8 +35,20 @@
 #include "sinkview.hpp"
 #include "picture.hpp"
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)  // platform_win.cpp on Windows
 #include "macos_menu.h"
+#endif
+#if defined(_WIN32)
+#include <windows.h>  // AttachConsole, for the command-line options
+#include "win_frame.hpp"
+#include "win_update.hpp"
+#include "title_bar.hpp"
+static void render_title_bar(AppState* state, TerminalWindow* tw);
+static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float y);
+static bool route_menu_event(AppState* state, TerminalWindow* tw, SDL_Event* event, SDL_WindowID win_id);
+static std::vector<title_bar::MenuItem> menu_items(AppState* state);
+static std::vector<title_bar::MenuItem> shell_menu_items();
+static bool tab_strip_event(AppState* state, TerminalWindow* tw, SDL_Event* event);
 #endif
 
 // Forward declaration of loop iteration handler
@@ -56,6 +68,9 @@ static SDL_Semaphore* g_pty_wake = nullptr;
 // overrides it, for development. Each pane keeps the mode it started with
 // (Pane::reader_parses).
 static bool g_threaded_parse = true;
+// The shell the next new tab runs, when one was picked for it (the menu's
+// New Tab with Shell); empty for [shell]'s. Taken by create_terminal_window.
+static PTYBridge::ShellChoice g_next_shell;
 
 static void signal_pty_wake() {
     if (g_pty_wake) SDL_SignalSemaphore(g_pty_wake);
@@ -331,7 +346,7 @@ static void load_image_background(TerminalWindow* tw, const std::string& path) {
     picture::Pixels px;
     picture::Source src = picture::Source::from_file(path);
     if (!src.ok()) {
-        tw->image_error = name + " isn't a picture macOS can open";
+        tw->image_error = name + " isn't a picture this computer can open";
         return;
     }
     if (!src.decode(8192, px)) {
@@ -347,11 +362,72 @@ static void load_image_background(TerminalWindow* tw, const std::string& path) {
     SDL_SetTextureBlendMode(tw->image_texture, SDL_BLENDMODE_BLEND);
 }
 
+// HDR text asks for a linear, extended-range output: SDL's GPU renderer
+// draws in linear light into a 16-bit float swap chain, which the system
+// shows brighter than white. Where the display can't take one -- Windows with
+// HDR off, which is most Windows displays -- SDL leaves the swap chain as it
+// was, plain 8-bit sRGB, and goes on drawing linear values into it: every
+// color came out far too dark (mid-grey #808080 as #373737). The SDR-linear
+// swap chain is the same 8-bit one with an sRGB view, which encodes the linear
+// values as they're written, so the colors come out right; above-white text
+// just stops at white, all an SDR display can show anyway. macOS always takes
+// the extended-range one. Call after SDL_SetRenderVSync: SDL sets the swap
+// chain again only when the present mode changes.
+static void keep_linear_output_encoded(SDL_Renderer* renderer, SDL_Window* window) {
+    SDL_PropertiesID props = SDL_GetRendererProperties(renderer);
+    if (SDL_GetNumberProperty(props, SDL_PROP_RENDERER_OUTPUT_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB) !=
+        SDL_COLORSPACE_SRGB_LINEAR) {
+        return;
+    }
+    auto* device = static_cast<SDL_GPUDevice*>(SDL_GetPointerProperty(props, SDL_PROP_RENDERER_GPU_DEVICE_POINTER, nullptr));
+    if (!device ||
+        SDL_WindowSupportsGPUSwapchainComposition(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_HDR_EXTENDED_LINEAR) ||
+        !SDL_WindowSupportsGPUSwapchainComposition(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR)) {
+        return;
+    }
+    if (!SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR,
+                                       SDL_GPU_PRESENTMODE_VSYNC)) {
+        std::cerr << "hdr text: couldn't set an sRGB swap chain: " << SDL_GetError() << std::endl;
+    }
+}
+
+// The glass backgrounds' tint, premultiplied, which is how the system lays a
+// see-through window over the desktop (macOS's layer compositing; on Windows,
+// the premultiplied swap chain sink's SDL patch binds to DirectComposition).
+// Straight color came out as the full color added on top of the desktop
+// rather than covering `alpha` of it: invisible with the themes' near-black
+// backgrounds, garish with a tint picked in settings.
+//
+// Where the scaling happens depends on what the system blends. SDL takes draw
+// colors as sRGB, and with HDR text converts them to linear light itself.
+// With the extended-range swap chain (macOS; Windows with HDR on) the system
+// blends in linear light too, so the color is taken to linear, scaled there
+// and brought back, for SDL's conversion to land on the right value. With the
+// 8-bit one (keep_linear_output_encoded: Windows with HDR off) what reaches
+// the system is sRGB again and it blends that, so the sRGB value is scaled,
+// as without HDR text.
+static SDL_FColor premultiplied_tint(SDL_Renderer* renderer, SDL_Window* window, const SDL_FColor& c, float alpha) {
+    SDL_PropertiesID props = SDL_GetRendererProperties(renderer);
+    auto* device = static_cast<SDL_GPUDevice*>(SDL_GetPointerProperty(props, SDL_PROP_RENDERER_GPU_DEVICE_POINTER, nullptr));
+    const bool linear =
+        SDL_GetNumberProperty(props, SDL_PROP_RENDERER_OUTPUT_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB) ==
+            SDL_COLORSPACE_SRGB_LINEAR &&
+        device && SDL_GetGPUSwapchainTextureFormat(device, window) == SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    auto scale = [&](float v) {
+        if (!linear) return v * alpha;
+        const float lin = v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+        const float out = lin * alpha;
+        return out <= 0.0031308f ? out * 12.92f : 1.055f * std::pow(out, 1.0f / 2.4f) - 0.055f;
+    };
+    return { scale(c.r), scale(c.g), scale(c.b), alpha };
+}
+
 // Draws a video frame or picture as the window's background, as
 // background_fit says: stretched to the window; filling it in proportion,
 // centered and cropped; or all of it in proportion, centered, with the
 // theme's background (already drawn) showing around it.
-static void draw_fitted_background(TerminalWindow* tw, SDL_Texture* tex, int out_w, int out_h) {
+static void draw_fitted_background(TerminalWindow* tw, SDL_Texture* tex, int out_w, int out_h,
+                                   HlgVideo* hlg = nullptr) {
     float w = 0.0f, h = 0.0f;
     SDL_GetTextureSize(tex, &w, &h);
     if (w <= 0.0f || h <= 0.0f || out_w <= 0 || out_h <= 0) return;
@@ -371,7 +447,7 @@ static void draw_fitted_background(TerminalWindow* tw, SDL_Texture* tex, int out
         dst = { (ow - w * scale) / 2.0f, (oh - h * scale) / 2.0f, w * scale, h * scale };
         dst_p = &dst;
     }
-    tw->hue_shift.draw(tw->renderer, tex, tw->hue_shift_degrees, tw->exposure, tw->crt_mode_enabled, src_p, dst_p);
+    tw->hue_shift.draw(tw->renderer, tex, tw->hue_shift_degrees, tw->exposure, tw->crt_mode_enabled, src_p, dst_p, hlg);
 }
 
 static SDL_FColor mix_color(const SDL_FColor& a, const SDL_FColor& b, float t) {
@@ -494,7 +570,7 @@ static void apply_background(AppState* state, TerminalWindow* tw, const config::
         }
     }
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)
     set_macos_window_backdrop(tw->window, tw->backdrop == Backdrop::Frosted ? 1 : 0, tw->glass_roughness);
 #endif
 }
@@ -674,16 +750,91 @@ static float get_top_offset_pts(TerminalWindow* tw) {
     float native = get_native_content_top_inset(tw->window);
     if (is_native_fullscreen(tw->window)) return std::max(0.0f, native);
     if (native > base) return native;
+#elif defined(_WIN32)
+    // The strip is sink's whole title bar on Windows (title_bar.hpp); full
+    // screen has none.
+    if (is_native_fullscreen(tw->window)) return 0.0f;
 #endif
     return base;
 }
 
 // Pixels per point for a window's backing store: what layout's points have to
 // be multiplied by to land on the right pixels.
+//
+// On Windows that's the display's scale (the "Scale" in Windows' display
+// settings: 1.5 at 150%). SDL works in pixels there -- window sizes and mouse
+// positions included, at a pixel density of 1 -- so sink defines its points
+// as pixels over that scale, the same points it has on macOS, and converts
+// what SDL hands it (window_size_pts, mouse_state_pts, points_from_pixels).
+// It changes with Windows' zoom and from display to display; the per-frame
+// check in refresh_display_scale follows it.
 static float window_pixel_density(SDL_Window* window) {
+#if defined(_WIN32)
+    float density = window ? SDL_GetWindowDisplayScale(window) : 0.0f;
+#else
     float density = window ? SDL_GetWindowPixelDensity(window) : 0.0f;
+#endif
     return density > 0.0f ? density : 1.0f;
 }
+
+// The window's size in points.
+static void window_size_pts(SDL_Window* window, int* w, int* h) {
+    SDL_GetWindowSize(window, w, h);
+#if defined(_WIN32)
+    const float s = window_pixel_density(window);
+    if (w) *w = static_cast<int>(std::lround(*w / s));
+    if (h) *h = static_cast<int>(std::lround(*h / s));
+#endif
+}
+
+// The pointer's position over the window with mouse focus, in its points.
+static void mouse_state_pts(float* x, float* y) {
+    SDL_GetMouseState(x, y);
+#if defined(_WIN32)
+    const float s = window_pixel_density(SDL_GetMouseFocus());
+    if (x) *x /= s;
+    if (y) *y /= s;
+#endif
+}
+
+#if defined(_WIN32)
+// An event's window coordinates, from SDL's pixels into the points the rest
+// of sink works in -- done once, as events arrive, for the terminal windows
+// (Settings, its own window, does its own scaling).
+static void points_from_pixels(SDL_Event* event, const std::vector<TerminalWindow*>& windows) {
+    SDL_Window* window = SDL_GetWindowFromEvent(event);
+    if (!window) return;
+    bool ours = false;
+    for (const TerminalWindow* tw : windows) ours = ours || tw->window == window;
+    if (!ours) return;
+    const float s = window_pixel_density(window);
+    if (s == 1.0f) return;
+    switch (event->type) {
+    case SDL_EVENT_MOUSE_MOTION:
+        event->motion.x /= s; event->motion.y /= s;
+        event->motion.xrel /= s; event->motion.yrel /= s;
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        event->button.x /= s; event->button.y /= s;
+        break;
+    case SDL_EVENT_MOUSE_WHEEL:
+        event->wheel.mouse_x /= s; event->wheel.mouse_y /= s;
+        break;
+    case SDL_EVENT_WINDOW_RESIZED:
+        event->window.data1 = static_cast<Sint32>(std::lround(event->window.data1 / s));
+        event->window.data2 = static_cast<Sint32>(std::lround(event->window.data2 / s));
+        break;
+    case SDL_EVENT_DROP_POSITION:
+    case SDL_EVENT_DROP_FILE:
+    case SDL_EVENT_DROP_TEXT:
+        event->drop.x /= s; event->drop.y /= s;
+        break;
+    default:
+        break;
+    }
+}
+#endif
 
 // The window's font at its current scale, and the cell size that follows.
 static void load_window_font(AppState* state, TerminalWindow* tw) {
@@ -757,16 +908,36 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
     }
 
     // Create Window
+#if defined(_WIN32)
+    // Hidden until sink's title bar is in place and, for a tab, until it's
+    // been put where its group is (see the end of this function) -- shown
+    // straight away it would flash a white Windows title bar, or a tab at
+    // the default position. Transparent, for the clear and frosted glass
+    // backgrounds: SDL then gives the window a swapchain that keeps its
+    // alpha (sink's SDL patch; win_frame::bind_swapchain shows it). The
+    // opaque backgrounds cover every pixel, so they look as before.
+    const SDL_WindowFlags platform_flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_TRANSPARENT;
+#else
+    const SDL_WindowFlags platform_flags = 0;
+#endif
     tw->window = SDL_CreateWindow(
         "sink",
         1000, 480,
-        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY
+        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | platform_flags
     );
     if (!tw->window) {
         std::cerr << "SDL_CreateWindow Error: " << SDL_GetError() << std::endl;
         delete tw;
         return nullptr;
     }
+#if defined(_WIN32)
+    // 1000x480 is in points; SDL made it 1000x480 pixels. Scaled while the
+    // window is still hidden, so it opens at the size it's meant to be.
+    if (const float s = window_pixel_density(tw->window); s != 1.0f) {
+        SDL_SetWindowSize(tw->window, static_cast<int>(std::lround(1000 * s)), static_cast<int>(std::lround(480 * s)));
+    }
+    win_frame::install(tw->window);
+#endif
 
     tw->vibrancy_enabled = vibrancy_enabled;
     tw->crt_mode_enabled = crt_mode_enabled;
@@ -814,6 +985,7 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
     }
 
     SDL_SetRenderVSync(tw->renderer, 1);
+    keep_linear_output_encoded(tw->renderer, tw->window);
 
     // Best-effort: hue shift/CRT-shader just won't be available (falls
     // back to the plain rectangle overlay) if this fails, no need to fail
@@ -846,7 +1018,7 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
 
     // Settle initial grid scale dimensions
     int win_w = 0, win_h = 0;
-    SDL_GetWindowSize(tw->window, &win_w, &win_h);
+    window_size_pts(tw->window, &win_w, &win_h);
     float top_offset_pts = get_top_offset_pts(tw);
     int cols = std::max(40, static_cast<int>((win_w - 2 * state->padding) / tw->cell_w));
     int rows = std::max(10, static_cast<int>((win_h - 2 * state->padding - top_offset_pts) / tw->cell_h));
@@ -868,9 +1040,14 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
     const int cell_px_h = static_cast<int>(std::lround(tw->cell_h * tw->display_scale));
     tw->fpane().lock()->set_cell_pixel_size(cell_px_w, cell_px_h);
     if (g_threaded_parse) pane_output::attach_reader_parser(tw->fpane());
+    // The shell picked from New Tab with Shell, for this one tab.
+    tw->fpane().pty.set_shell(g_next_shell);
+    g_next_shell = {};
     if (!tw->fpane().pty.spawn(cols, rows, inherit_cwd, cell_px_w, cell_px_h)) {
         std::cerr << "Failed to initialize PTY shell context" << std::endl;
     }
+    // Titled after the shell until it titles itself (Windows; see program_name).
+    if (!tw->fpane().pty.program_name().empty()) tw->shell_title = tw->fpane().pty.program_name();
 
     SDL_StartTextInput(tw->window);
 
@@ -899,6 +1076,11 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
     if (parent_tab_window) {
         add_window_as_tab(parent_tab_window, tw->window);
     }
+#if defined(_WIN32)
+    else {
+        win_frame::show_new_window(tw->window);
+    }
+#endif
 
     // Assign the root pane its content rect (single pane = whole content
     // area); later splits re-run the layout
@@ -936,6 +1118,9 @@ static void destroy_terminal_window(TerminalWindow* tw) {
     for (Pane* pane : all_panes(tw)) {
         pane->lock()->images().release_textures();
     }
+#if defined(_WIN32)
+    tw->title_font.cleanup();
+#endif
     if (tw->renderer) {
         SDL_DestroyRenderer(tw->renderer);
     }
@@ -1038,7 +1223,7 @@ static PaneNode* find_leaf(PaneNode* node, Pane* pane);
 
 static void layout_panes(AppState* state, TerminalWindow* tw, bool apply_grids = true) {
     int w = 0, h = 0;
-    SDL_GetWindowSize(tw->window, &w, &h);
+    window_size_pts(tw->window, &w, &h);
     float top = get_top_offset_pts(tw);
     SDL_FRect whole = { 0.0f, top, static_cast<float>(w), static_cast<float>(h) - top };
     PaneNode* zoomed_leaf = tw->zoomed ? find_leaf(tw->root.get(), tw->zoomed) : nullptr;
@@ -1105,6 +1290,9 @@ static void split_focused_pane(AppState* state, TerminalWindow* tw, bool vertica
     const int cell_px_h = static_cast<int>(std::lround(tw->cell_h * tw->display_scale));
     new_pane->lock()->set_cell_pixel_size(cell_px_w, cell_px_h);
     if (g_threaded_parse) pane_output::attach_reader_parser(*new_pane);
+    // A split runs the shell of the pane it splits: splitting a WSL tab
+    // gives more WSL, not the default shell.
+    new_pane->pty.set_shell(leaf->pane->pty.shell_choice());
     if (!new_pane->pty.spawn(cols, rows, inherit_cwd, cell_px_w, cell_px_h)) {
         std::cerr << "split: failed to spawn PTY for new pane" << std::endl;
         return;
@@ -1255,6 +1443,12 @@ static void set_window_font_size(AppState* state, TerminalWindow* tw, float size
 // typed -- at the top; with a command running nothing is sent, since ^L would
 // be input to the command. A full-screen program's screen is its own to
 // clear, so on the alternate screen this does nothing.
+//
+// The prompt's rows are left where they are rather than cleared with the
+// rest. zsh and bash clear the screen and draw the prompt again, so it makes
+// no difference to them; PowerShell on Windows only scrolls the prompt to
+// the top, taking it to be there already, and ConPTY passes on only that, so
+// a cleared prompt stayed blank.
 static void clear_screen_and_scrollback(TerminalWindow* tw) {
     Pane& pane = tw->fpane();
     bool at_prompt = false;
@@ -1262,9 +1456,19 @@ static void clear_screen_and_scrollback(TerminalWindow* tw) {
         auto grid_lock = pane.lock();
         if (pane.lock()->is_alt_screen_active()) return;
         int row = 0, col = 0;
-        at_prompt = pane.lock()->input_start(row, col);
-        pane.lock()->clear_screen();
-        pane.lock()->clear_scrollback();
+        auto& g = grid_lock;
+        at_prompt = g->input_start(row, col);
+        if (at_prompt && row >= 0) {
+            // From the row the prompt began on (OSC 133;A), when it's over
+            // several, to the cursor's.
+            int first = row;
+            while (first > 0 && row - first < 8 && !g->is_prompt_row(first)) --first;
+            if (!g->is_prompt_row(first)) first = row;
+            g->clear_screen_except(first, std::max(row, g->get_cursor_row()));
+        } else {
+            g->clear_screen();
+        }
+        g->clear_scrollback();
     }
     if (at_prompt) {
         const char form_feed = '\x0c';
@@ -1329,6 +1533,10 @@ static bool recreate_renderer_for_hdr_console(AppState* state, TerminalWindow* t
     tw->user_shader.cleanup();
     release_image_background(tw);
     tw->font_manager.cleanup();
+#if defined(_WIN32)
+    tw->title_font.cleanup();  // reloaded against the new renderer by render_title_bar
+    tw->title_font_renderer = nullptr;
+#endif
     // Inline images hold textures too. Only the textures go: the decoded
     // pixels stay, so every image re-uploads against the new renderer the
     // next time it is drawn and nothing on screen is lost to the toggle.
@@ -1375,6 +1583,7 @@ static bool recreate_renderer_for_hdr_console(AppState* state, TerminalWindow* t
     }
 
     SDL_SetRenderVSync(tw->renderer, 1);
+    keep_linear_output_encoded(tw->renderer, tw->window);
     tw->hue_shift.init(tw->renderer, want_linear_colorspace);
     tw->background_shader.init(tw->renderer, want_linear_colorspace);
     tw->crt_shader.init(tw->renderer, want_linear_colorspace);
@@ -1653,6 +1862,23 @@ static std::optional<config::Config> read_config_for_command_line(const std::str
 // instead of starting, nullopt to start normally.
 static std::optional<int> run_command_line(int argc, char* argv[]) {
     std::vector<std::string> args(argv + 1, argv + argc);
+#if defined(_WIN32)
+    // sink.exe is a GUI program, which Windows starts with no console: its
+    // options write to the one they were run from, unless their output is
+    // already going somewhere (a file, a pipe), which a GUI program
+    // inherits as any other does.
+    if (!args.empty() && args[0].size() > 1 && args[0][0] == '-') {
+        const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if ((out == nullptr || out == INVALID_HANDLE_VALUE) && AttachConsole(ATTACH_PARENT_PROCESS)) {
+            FILE* f = nullptr;
+            freopen_s(&f, "CONOUT$", "w", stdout);
+            freopen_s(&f, "CONOUT$", "w", stderr);
+            std::cout.clear();
+            std::cerr.clear();
+            std::printf("\n");  // the console's prompt is already on this line
+        }
+    }
+#endif
     // sinkview (sinkview.hpp): everything after --view is its own.
     if (!args.empty() && args[0] == "--view") {
         return sinkview::run(std::vector<std::string>(args.begin() + 1, args.end()));
@@ -1718,6 +1944,12 @@ static keybindings::Chord chord_of(const SDL_KeyboardEvent& key) {
     c.shift = (key.mod & SDL_KMOD_SHIFT) != 0;
     c.opt = (key.mod & SDL_KMOD_ALT) != 0;
     c.ctrl = (key.mod & SDL_KMOD_CTRL) != 0;
+#if defined(_WIN32)
+    // AltGr arrives as left Ctrl with right Alt. It types characters ({ [ @
+    // on many keyboards), so it mustn't count as Ctrl+Alt, which is how
+    // tabs are picked.
+    if ((key.mod & SDL_KMOD_RALT) && (key.mod & SDL_KMOD_LCTRL)) c.ctrl = c.opt = false;
+#endif
     const SDL_Keycode k = SDL_GetKeyFromScancode(key.scancode, SDL_KMOD_NONE, false);
     switch (k) {
         case SDLK_UP: c.key = "up"; break;
@@ -1822,6 +2054,9 @@ static void run_binding(AppState* state, TerminalWindow* tw, const keybindings::
     else if (a == "previous_pane") set_pane_cycle_requested(-1);
     else if (a == "zoom_pane") set_zoom_pane_requested(true);
     else if (a == "broadcast_input") set_toggle_broadcast_requested(true);
+    else if (a == "full_screen") SDL_SetWindowFullscreen(tw->window, !(SDL_GetWindowFlags(tw->window) & SDL_WINDOW_FULLSCREEN));
+    else if (a == "next_tab") select_adjacent_native_tab(tw->window, 1);
+    else if (a == "previous_tab") select_adjacent_native_tab(tw->window, -1);
     else if (a == "select_last_tab") select_native_tab(tw->window, 9);
     else if (a.compare(0, 11, "select_tab_") == 0) select_native_tab(tw->window, std::atoi(a.c_str() + 11));
 }
@@ -1857,7 +2092,12 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     FontManager::set_font_lookup([](const std::string& name) -> std::optional<FontManager::NamedFont> {
         std::optional<system_fonts::Found> found = system_fonts::find(name);
         if (!found) return std::nullopt;
-        return FontManager::NamedFont{ found->path, found->family, found->style };
+        return FontManager::NamedFont{ found->path, found->family, found->style, found->face };
+    });
+    FontManager::set_fallback_lookup([](char32_t codepoint) -> std::optional<FontManager::NamedFont> {
+        std::optional<system_fonts::Found> found = system_fonts::fallback_for(codepoint);
+        if (!found) return std::nullopt;
+        return FontManager::NamedFont{ found->path, found->family, found->style, found->face };
     });
 
     // Load config if present (may override the defaults above with the
@@ -1883,6 +2123,8 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     setup_macos_menu();
     state->menus_ready = true;
     apply_menu_shortcuts(state);
+#elif defined(_WIN32)
+    win_update::start();
 #endif
 
     return SDL_APP_CONTINUE;
@@ -1941,6 +2183,9 @@ static void perform_cut_action(TerminalWindow* tw) {
 SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
     AppState* state = static_cast<AppState*>(appstate);
     if (!state) return SDL_APP_FAILURE;
+#if defined(_WIN32)
+    points_from_pixels(event, state->windows);
+#endif
 
     // Handle macOS menu settings trigger
     if (get_settings_requested() && !state->settings_ui.is_open()) {
@@ -1990,6 +2235,14 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
     if (!target_tw) {
         return SDL_APP_CONTINUE;
     }
+
+#if defined(_WIN32)
+    // While the menu is open it has the pointer and the keyboard.
+    for (TerminalWindow* tw : state->windows) {
+        if (tw->menu.open && route_menu_event(state, tw, event, win_id)) return SDL_APP_CONTINUE;
+    }
+    if (tab_strip_event(state, target_tw, event)) return SDL_APP_CONTINUE;
+#endif
 
     if (event->type == SDL_EVENT_WINDOW_FOCUS_GAINED ||
         event->type == SDL_EVENT_WINDOW_FOCUS_LOST) {
@@ -2271,6 +2524,19 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
             // interrupts a fling selects the row the scroll was heading for
             // rather than the one under the pointer.
             target_tw->fpane().lock()->snap_scroll_view();
+#if defined(_WIN32)
+            // Right-clicking the title bar's +: the shells to open a tab in,
+            // as Windows Terminal's arrow beside its + offers.
+            if (event->button.button == SDL_BUTTON_RIGHT && event->button.y < get_top_offset_pts(target_tw) &&
+                title_bar::hit(target_tw->title_layout, event->button.x, event->button.y) == title_bar::Hit::NewTab) {
+                std::vector<title_bar::MenuItem> shells = shell_menu_items();
+                if (!shells.empty()) {
+                    const SDL_FRect& b = target_tw->title_layout.new_tab;
+                    title_bar::open_menu(target_tw->menu, std::move(shells), { b.x, b.y + b.h + 4 });
+                }
+                return SDL_APP_CONTINUE;
+            }
+#endif
             if (event->button.button == SDL_BUTTON_LEFT) {
                 float mx = event->button.x;
                 float my = event->button.y;
@@ -2285,6 +2551,11 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
                 // falling through into text selection with a garbage
                 // negative row.
                 if (my < top_offset_pts) {
+#if defined(_WIN32)
+                    // Only sink's own controls in the strip reach here; the
+                    // rest is the window's caption (win_frame.cpp).
+                    click_title_bar(state, target_tw, mx, my);
+#endif
                     if (event->button.clicks == 2) {
 #if defined(__APPLE__)
                         zoom_macos_window(target_tw->window);
@@ -2300,7 +2571,13 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
                 // selection -- the same modifier-gated affordance VS Code,
                 // iTerm2, and Kitty all use so a plain click still just
                 // places the cursor/selects.
-                if ((SDL_GetModState() & SDL_KMOD_GUI) && event->button.clicks == 1) {
+#if defined(_WIN32)
+                // Ctrl+Click on Windows, as there.
+                constexpr SDL_Keymod kLinkMod = SDL_KMOD_CTRL;
+#else
+                constexpr SDL_Keymod kLinkMod = SDL_KMOD_GUI;
+#endif
+                if ((SDL_GetModState() & kLinkMod) && event->button.clicks == 1) {
                     uint32_t link_id = target_tw->fpane().lock()->get_cell_at(col, row).hyperlink_id;
                     if (link_id != 0) {
                         std::string uri = target_tw->fpane().lock()->get_hyperlink_uri(link_id);  // a copy: the grid owns the original
@@ -2371,7 +2648,9 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
                     std::string move_payload;
                     {
                         auto g = target_tw->fpane().lock();
-                        move_payload = prompt_edit::click_payload(g.grid(), row, col);
+                        const std::string& shell = target_tw->fpane().pty.program_name();
+                        move_payload = prompt_edit::click_payload(g.grid(), row, col,
+                                                                  shell == "powershell" || shell == "pwsh");
                         if (!move_payload.empty()) {
                             g->note_user_edit();
                             g->clear_selection();
@@ -2607,6 +2886,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
                     // from here on, and the shell's next prompt is moments
                     // away. Left to the next frame, it was drawn into the demo.
                     tw->focused->demo_owned.store(true);
+                    tw->focused->pty.demo_begin();  // see PTYBridge::demo_end
                     const char enter = '\r';
                     tw->fpane().pty.write_to_pty(&enter, 1);
                     tw->demo_thread = std::thread(std::move(body));
@@ -3052,6 +3332,358 @@ static void render_broadcast_marker(TerminalWindow* tw, const Pane& pane) {
     SDL_SetTextureColorMod(tw->font_manager.get_atlas_texture(), 255, 255, 255);
 }
 
+#if defined(_WIN32)
+// The TerminalWindow behind an SDL window, or null.
+static TerminalWindow* terminal_window_for(AppState* state, SDL_Window* window) {
+    for (TerminalWindow* tw : state->windows) {
+        if (tw->window == window) return tw;
+    }
+    return nullptr;
+}
+
+// What a tab says for a window title. Console programs on Windows often set
+// their title to their own full path (PowerShell starts as
+// C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe); a tab shows
+// just the program's name for that. Any other title is kept as it is.
+static std::string tab_title(const std::string& title) {
+    const bool absolute = title.size() > 3 && title[1] == ':' && (title[2] == '\\' || title[2] == '/');
+    const bool exe = title.size() > 4 && _stricmp(title.c_str() + title.size() - 4, ".exe") == 0;
+    if (!absolute || !exe) return title;
+    const size_t sep = title.find_last_of("\\/");
+    return title.substr(sep + 1, title.size() - sep - 1 - 4);
+}
+
+// sink's title bar on Windows (title_bar.hpp): lays it out, tells Windows
+// which parts are which (win_frame.hpp), and draws it.
+static void render_title_bar(AppState* state, TerminalWindow* tw) {
+    const float strip = get_top_offset_pts(tw);
+    if (strip <= 0.0f) {  // full screen
+        win_frame::set_layout(tw->window, 0.0f, {}, {}, {}, {});
+        return;
+    }
+    const float s = tw->display_scale;
+
+    // Mona Sans, like Settings, at 12pt; loaded again whenever the renderer
+    // (HDR text rebuilds it) or the display density changes.
+    const float font_px = 12.0f * s;
+    if (tw->title_font_renderer != tw->renderer || tw->title_font_px != font_px) {
+        tw->title_font.cleanup();
+        if (!tw->title_font.load_font(tw->renderer, get_bundle_resource_path("MonaSans-VariableFont.ttf"), font_px)) {
+            tw->title_font.load_font(tw->renderer, resolve_default_font_path(), font_px);
+        }
+        tw->title_font_renderer = tw->renderer;
+        tw->title_font_px = font_px;
+    }
+
+    title_bar::Model m;
+    int w = 0, h = 0;
+    window_size_pts(tw->window, &w, &h);
+    m.width = static_cast<float>(w);
+    m.height = strip;
+    const std::vector<SDL_Window*> tabs = win_frame::tabs_of(tw->window, &m.selected);
+    for (SDL_Window* tab : tabs) {
+        const TerminalWindow* t = terminal_window_for(state, tab);
+        m.tab_titles.push_back(t ? tab_title(t->shown_title) : std::string("sink"));
+    }
+    m.focused = (SDL_GetWindowFlags(tw->window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+    m.maximized = win_frame::is_maximized(tw->window);
+    m.caption_hovered = win_frame::hovered(tw->window);
+    m.caption_pressed = win_frame::pressed(tw->window);
+
+    tw->title_layout = title_bar::layout(m);
+    const title_bar::Layout& l = tw->title_layout;
+    std::vector<SDL_FRect> interactive = { l.menu, l.new_tab };
+    interactive.insert(interactive.end(), l.tabs.begin(), l.tabs.end());
+    win_frame::set_layout(tw->window, strip, l.minimize, l.maximize, l.close, interactive);
+
+    float mx = -1.0f, my = -1.0f;
+    if (SDL_GetMouseFocus() == tw->window) mouse_state_pts(&mx, &my);
+    SDL_SetRenderViewport(tw->renderer, nullptr);
+    SDL_SetRenderClipRect(tw->renderer, nullptr);
+    title_bar::draw(tw->renderer, tw->title_font, m, l, s, mx, my);
+
+    // The menu, over everything.
+    title_bar::menu_layout(tw->menu, tw->renderer, tw->title_font, s, m.width, static_cast<float>(h));
+    title_bar::draw_menu(tw->renderer, tw->title_font, tw->menu, s);
+}
+
+// A tab being dragged along the strip, from when it's pressed. Each tab is
+// a window, and pressing one shows it, so the rest of the drag may arrive
+// at the window that was showing before (it keeps the mouse captured): any
+// window of the group will do, since they're all in one place.
+struct TabDrag {
+    bool active = false;
+    SDL_Window* window = nullptr;  // any tab of the group
+    int index = -1;                // where the dragged tab is now
+    float press_x = 0.0f;
+};
+static TabDrag g_tab_drag;
+
+// Closes the index-th tab of `tw`'s group through the same event as closing
+// the window itself, so it goes the way every other close does.
+static void close_tab_at(TerminalWindow* tw, int index) {
+    const std::vector<SDL_Window*> tabs = win_frame::tabs_of(tw->window);
+    if (index < 0 || index >= static_cast<int>(tabs.size())) return;
+    SDL_Event e{};
+    e.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+    e.window.windowID = SDL_GetWindowID(tabs[index]);
+    SDL_PushEvent(&e);
+}
+
+// A click in the title bar's own controls (Windows sends the rest of the
+// strip -- dragging, the caption buttons -- to the window manager instead).
+static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float y) {
+    int tab = -1;
+    switch (title_bar::hit(tw->title_layout, x, y, &tab)) {
+    case title_bar::Hit::NewTab:
+        state->active_window = tw;
+        set_new_tab_requested(true);
+        break;
+    case title_bar::Hit::Tab:
+        win_frame::select_tab(tw->window, tab);
+        g_tab_drag = { true, tw->window, tab, x };  // it may become a drag (tab_strip_event)
+        break;
+    case title_bar::Hit::TabClose:
+        close_tab_at(tw, tab);
+        break;
+    case title_bar::Hit::Menu: {
+        const SDL_FRect& b = tw->title_layout.menu;
+        title_bar::open_menu(tw->menu, menu_items(state), { b.x, b.y + b.h + 4 });
+        break;
+    }
+    case title_bar::Hit::None:
+        break;
+    }
+}
+
+// The strip's tabs, beyond clicks: a middle click closes one, as in every
+// browser, and a pressed tab can be dragged to another place. True when the
+// event was for that and goes no further.
+static bool tab_strip_event(AppState*, TerminalWindow* tw, SDL_Event* event) {
+    if (!tw) return false;
+    if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.button == SDL_BUTTON_MIDDLE &&
+        event->button.y < get_top_offset_pts(tw)) {
+        int tab = -1;
+        const title_bar::Hit hit = title_bar::hit(tw->title_layout, event->button.x, event->button.y, &tab);
+        if ((hit == title_bar::Hit::Tab || hit == title_bar::Hit::TabClose) &&
+            win_frame::tabs_of(tw->window).size() > 1) {
+            close_tab_at(tw, tab);
+            return true;
+        }
+        return false;
+    }
+    if (!g_tab_drag.active) return false;
+    if (event->type == SDL_EVENT_MOUSE_BUTTON_UP && event->button.button == SDL_BUTTON_LEFT) {
+        g_tab_drag.active = false;
+        return false;
+    }
+    if (event->type != SDL_EVENT_MOUSE_MOTION) return false;
+    if (!(event->motion.state & SDL_BUTTON_LMASK) ||
+        win_frame::tabs_of(tw->window) != win_frame::tabs_of(g_tab_drag.window)) {
+        g_tab_drag.active = false;  // let go somewhere sink didn't see, or another window
+        return false;
+    }
+    if (std::fabs(event->motion.x - g_tab_drag.press_x) < 6.0f) return true;  // a click, so far
+    // Over another tab's slot: the dragged tab moves there, and the others
+    // close up behind it.
+    const std::vector<SDL_FRect>& slots = tw->title_layout.tabs;
+    for (int i = 0; i < static_cast<int>(slots.size()); ++i) {
+        const SDL_FRect& s = slots[i];
+        if (event->motion.x >= s.x && event->motion.x < s.x + s.w && i != g_tab_drag.index) {
+            win_frame::move_tab(tw->window, g_tab_drag.index, i);
+            g_tab_drag.index = i;
+            break;
+        }
+    }
+    return true;
+}
+
+// ---- the menu (title_bar.hpp) ---------------------------------------------------
+
+static title_bar::MenuItem menu_item(const AppState* state, const char* label, const char* action,
+                                     bool checked = false, bool enabled = true) {
+    title_bar::MenuItem item;
+    item.label = label;
+    item.action = action;
+    item.checked = checked;
+    item.enabled = enabled;
+    // The key it's on now, as [keybindings] has it.
+    if (std::optional<keybindings::Chord> k = keybindings::key_for(state->bindings, action)) {
+        item.shortcut = keybindings::label(*k);
+    }
+    return item;
+}
+
+static title_bar::MenuItem submenu(const char* label, std::vector<title_bar::MenuItem> items) {
+    title_bar::MenuItem item;
+    item.label = label;
+    item.submenu = std::move(items);
+    return item;
+}
+
+// The shells installed here, each opening a new tab running it: the menu's
+// New Tab with Shell, and what right-clicking the title bar's + shows.
+static std::vector<title_bar::MenuItem> shell_menu_items() {
+    std::vector<title_bar::MenuItem> items;
+    for (const PTYBridge::ShellChoice& shell : PTYBridge::installed_shells()) {
+        title_bar::MenuItem item;
+        item.label = shell.label;
+        item.action = "shell_tab:" + shell.label;
+        items.push_back(item);
+    }
+    return items;
+}
+
+// macOS's menu bar -- File, Edit, View, Window -- in a list short enough
+// for a small window: what's used most at the top, the rest grouped as
+// the menu bar groups it.
+static std::vector<title_bar::MenuItem> menu_items(AppState* state) {
+    const title_bar::MenuItem separator;
+    title_bar::MenuItem tab_with, window_with;
+    tab_with.label = "New Tab with Preset";
+    window_with.label = "New Window with Preset";
+    for (const std::string& name : current_preset_names()) {
+        title_bar::MenuItem t;
+        t.label = name;
+        t.action = "preset_tab:" + name;
+        t.checked = name == state->active_preset_name;
+        tab_with.submenu.push_back(t);
+        t.action = "preset_window:" + name;
+        window_with.submenu.push_back(t);
+    }
+    tab_with.enabled = !tab_with.submenu.empty();
+    window_with.enabled = !window_with.submenu.empty();
+    title_bar::MenuItem shell_tab = submenu("New Tab with Shell", shell_menu_items());
+    shell_tab.enabled = !shell_tab.submenu.empty();
+
+    std::vector<title_bar::MenuItem> items = {
+        menu_item(state, "New Tab", "new_tab"),
+        menu_item(state, "New Window", "new_window"),
+        shell_tab,
+        tab_with,
+        window_with,
+        separator,
+        submenu("Edit", {
+            menu_item(state, "Copy", "copy"),
+            menu_item(state, "Paste", "paste"),
+            menu_item(state, "Select All", "select_all"),
+            separator,
+            menu_item(state, "Find…", "find"),
+            menu_item(state, "Clear Screen", "clear_screen"),
+        }),
+        submenu("View", {
+            menu_item(state, "Bigger", "font_bigger"),
+            menu_item(state, "Smaller", "font_smaller"),
+            menu_item(state, "Default Size", "font_default"),
+            separator,
+            menu_item(state, "Full Screen", "full_screen"),
+        }),
+        submenu("Panes", {
+            menu_item(state, "Split Right", "split_right"),
+            menu_item(state, "Split Down", "split_down"),
+            menu_item(state, "Zoom Pane", "zoom_pane"),
+            separator,
+            menu_item(state, "Next Pane", "next_pane"),
+            menu_item(state, "Previous Pane", "previous_pane"),
+            menu_item(state, "Broadcast Input", "broadcast_input", state->input_broadcasting),
+            separator,
+            menu_item(state, "Close Pane", "close_pane"),
+        }),
+        separator,
+        menu_item(state, "Settings…", "settings"),
+        menu_item(state, "Print…", "print"),
+        menu_item(state, "Close Tab", "close_tab"),
+        menu_item(state, "Exit", "exit"),
+    };
+    // Only a packaged sink can update itself (win_update.cpp).
+    if (win_update::available()) {
+        items.insert(items.end() - 1, menu_item(state, "Check for Updates…", "check_for_updates"));
+    }
+    return items;
+}
+
+static void run_menu_action(AppState* state, TerminalWindow* tw, const std::string& action) {
+    if (action.empty()) return;
+    state->active_window = tw;  // what the request flags act on
+    for (const auto& [prefix, code] : { std::pair<const char*, int>{ "preset_tab:", 16 },
+                                        std::pair<const char*, int>{ "preset_window:", 15 } }) {
+        const size_t n = std::strlen(prefix);
+        if (action.compare(0, n, prefix) == 0) {
+            // The macOS menu's event (see its handler in SDL_AppEvent).
+            SDL_Event ev{};
+            ev.type = SDL_EVENT_USER;
+            ev.user.code = code;
+            ev.user.data1 = _strdup(action.c_str() + n);
+            SDL_PushEvent(&ev);
+            return;
+        }
+    }
+    if (action.rfind("shell_tab:", 0) == 0) {
+        const std::string label = action.substr(std::strlen("shell_tab:"));
+        for (const PTYBridge::ShellChoice& shell : PTYBridge::installed_shells()) {
+            if (shell.label == label) {
+                g_next_shell = shell;
+                set_new_tab_requested(true);
+                break;
+            }
+        }
+        return;
+    }
+    if (action == "check_for_updates") {
+        win_update::check_now();
+        return;
+    }
+    if (action == "exit") {
+        SDL_Event ev{};
+        ev.type = SDL_EVENT_QUIT;
+        SDL_PushEvent(&ev);
+        return;
+    }
+    keybindings::Binding b;
+    b.action = action;
+    run_binding(state, tw, b);
+}
+
+// An event while `tw`'s menu is open. True when the menu took it.
+static bool route_menu_event(AppState* state, TerminalWindow* tw, SDL_Event* event, SDL_WindowID win_id) {
+    const bool here = tw->window && win_id == SDL_GetWindowID(tw->window);
+    switch (event->type) {
+    case SDL_EVENT_MOUSE_MOTION:
+        if (here) title_bar::menu_pointer(tw->menu, event->motion.x, event->motion.y);
+        return here;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        if (!here) {
+            title_bar::close_menu(tw->menu);
+            return false;
+        }
+        // A click outside the menu closes it and goes no further: it was
+        // for dismissing the menu, not for the terminal (or the menu
+        // button, which would open it again).
+        run_menu_action(state, tw, title_bar::menu_click(tw->menu, event->button.x, event->button.y));
+        return true;
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+    case SDL_EVENT_MOUSE_WHEEL:
+        return here;
+    case SDL_EVENT_KEY_DOWN:
+        if (!here) return false;
+        run_menu_action(state, tw, title_bar::menu_key(tw->menu, event->key.key));
+        return true;
+    case SDL_EVENT_KEY_UP:
+    case SDL_EVENT_TEXT_INPUT:
+        return here;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+    case SDL_EVENT_WINDOW_MOVED:
+    case SDL_EVENT_WINDOW_RESIZED:
+    case SDL_EVENT_WINDOW_HIDDEN:
+    case SDL_EVENT_WINDOW_MINIMIZED:
+        if (here) title_bar::close_menu(tw->menu);
+        return false;
+    default:
+        return false;
+    }
+}
+#endif
+
 static void render_search_drawer(TerminalWindow* tw, int width, int height) {
     if (!tw->search_drawer_open) return;
 
@@ -3253,7 +3885,10 @@ static bool drain_pane_output(TerminalWindow* tw, Pane* pane_ptr, size_t max_byt
         // a legitimate, common case
         if (g->has_pending_clipboard_text()) clipboard = g->take_clipboard_text();
     }
-    if (has_title) tw->shell_title = title.empty() ? "sink" : title;
+    if (has_title) {
+        const std::string& program = pane.pty.program_name();
+        tw->shell_title = !title.empty() ? title : !program.empty() ? program : "sink";
+    }
     if (!clipboard.empty()) SDL_SetClipboardText(clipboard.c_str());
     return true;
 }
@@ -3462,7 +4097,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             state->glass_roughness = rough;
             for (auto* tw : state->windows) {
                 tw->glass_roughness = rough;
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)
                 set_macos_window_backdrop(tw->window, tw->backdrop == Backdrop::Frosted ? 1 : 0, rough);
 #endif
             }
@@ -3745,9 +4380,11 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
                 SDL_SetRenderDrawColorFloat(tw->renderer, bc.r, bc.g, bc.b, 1.0f);
                 break;
             case Backdrop::Clear:
-            case Backdrop::Frosted:
-                SDL_SetRenderDrawColorFloat(tw->renderer, bc.r, bc.g, bc.b, tw->glass_tint);
+            case Backdrop::Frosted: {
+                const SDL_FColor t = premultiplied_tint(tw->renderer, tw->window, bc, tw->glass_tint);
+                SDL_SetRenderDrawColorFloat(tw->renderer, t.r, t.g, t.b, t.a);
                 break;
+            }
             case Backdrop::Gradient:
             case Backdrop::Gel:
                 SDL_SetRenderDrawColor(tw->renderer, 0, 0, 0, 255);
@@ -3792,7 +4429,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
                 f.frame = tw->user_shader_frame++;
                 float mx = 0.0f, my = 0.0f;
                 if (SDL_GetMouseFocus() == tw->window) {
-                    SDL_GetMouseState(&mx, &my);
+                    mouse_state_pts(&mx, &my);
                     f.mouse_x = mx * tw->display_scale;
                     f.mouse_y = static_cast<float>(draw_h) - my * tw->display_scale;  // from the bottom
                 }
@@ -3807,7 +4444,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             tw->video_engine.update_frame(tw->renderer, dt);
             SDL_Texture* frame_tex = tw->video_engine.get_texture();
             if (frame_tex) {
-                draw_fitted_background(tw, frame_tex, draw_w, draw_h);
+                draw_fitted_background(tw, frame_tex, draw_w, draw_h, tw->video_engine.hlg());
             }
         }
 
@@ -3892,10 +4529,19 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             SDL_RenderFillRect(tw->renderer, &full_rect);
         }
 
+#if defined(_WIN32)
+        // F. sink's title bar, over everything, the dissolve included: the
+        // window's controls are there from the first frame.
+        render_title_bar(state, tw);
+#endif
+
         // Every frame, even while a program has a synchronized update open:
         // its output is what's held (see kSyncBegin), so the text on screen
         // is always a finished update and the background keeps moving.
         SDL_RenderPresent(tw->renderer);
+#if defined(_WIN32)
+        win_frame::presented(tw->window);  // a new window or tab appears once it has a frame
+#endif
     }
 
     // Draw Settings UI if open
@@ -3913,6 +4559,8 @@ void SDL_AppQuit(void* appstate, SDL_AppResult result) {
     // frame on the state deleted below crashed every quit from SDL 3.4.18 on.
 #if defined(__APPLE__)
     stop_menu_render_timer();
+#elif defined(_WIN32)
+    win_update::stop();
 #endif
     g_app_state = nullptr;
 

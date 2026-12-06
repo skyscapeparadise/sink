@@ -34,8 +34,13 @@ std::optional<Chord> parse_chord(const std::string& text);
 // "opt+cmd+left": the canonical spelling, as the reference documents it.
 std::string to_string(const Chord& c);
 
-// Shortcuts macOS keeps for itself (⌘Q, ⌘H, ⌘M, ⌘`, ⌘Tab...), which sink
-// can't take over.
+// As Windows shows a shortcut in a menu: "Ctrl+Shift+T", "Alt+Left",
+// "Ctrl+=". (macOS's menus draw their own, from the chord.)
+std::string label(const Chord& c);
+
+// Shortcuts the system keeps for itself, which sink can't take over: on
+// macOS ⌘Q, ⌘H, ⌘M, ⌘`, ⌘Tab...; on Windows anything with the Windows key,
+// Alt+F4, Alt+Tab, Ctrl+Esc...
 bool is_reserved(const Chord& c);
 
 struct Action {

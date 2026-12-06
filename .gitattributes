@@ -1,0 +1,12 @@
+# Files whose consumers break on CRLF. With core.autocrlf=true (the Git for
+# Windows default) these would otherwise be checked out with CRLF line endings:
+# bash fails on the \r in every script, patch(1) refuses the SDL patches
+# against LF sources, and the shell integration scripts are embedded byte for
+# byte into the binary and sourced by zsh/bash inside WSL or Git Bash.
+*.sh        text eol=lf
+*.patch     text eol=lf
+*.zsh       text eol=lf
+*.bash      text eol=lf
+.zshenv     text eol=lf
+# Published byte for byte and compared against what sink generates.
+sink.schema.json text eol=lf

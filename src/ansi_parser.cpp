@@ -1,5 +1,10 @@
 #include "ansi_parser.hpp"
+#if defined(_WIN32)
+#include <windows.h>  // GetComputerNameExA, for OSC 7's host check
+#include <cctype>
+#else
 #include <unistd.h>
+#endif
 #include <cstdio>
 #include <cmath>
 #include <cstdlib>
@@ -1050,15 +1055,34 @@ void ANSIParser::dispatch_osc(TerminalGrid& grid) {
             size_t path_start = pt.find('/', prefix.size());
             if (path_start == std::string::npos) break;
             std::string host = pt.substr(prefix.size(), path_start - prefix.size());
-            if (!host.empty() && host != "localhost") {
+#if defined(_WIN32)
+            // A WSL distro's own files, as sink's integration reports them
+            // there: file://wsl.localhost/<distro>/<path>, which Windows
+            // reaches as \\wsl.localhost\<distro>\<path>.
+            const bool wsl = host == "wsl.localhost";
+#else
+            const bool wsl = false;
+#endif
+            if (!host.empty() && host != "localhost" && !wsl) {
                 char self[256] = {0};
+#if defined(_WIN32)
+                DWORD self_len = sizeof(self) - 1;
+                if (!GetComputerNameExA(ComputerNameDnsHostname, self, &self_len)) break;
+#else
                 if (gethostname(self, sizeof(self) - 1) != 0) break;
+#endif
                 std::string local(self);
                 // Compare up to the first dot either side, so "mac.local"
                 // and "mac" are the same machine.
+                // Host names don't go by case: Git Bash says ODYSSEY where
+                // Windows' DNS name is Odyssey.
                 std::string a = host.substr(0, host.find('.'));
                 std::string b = local.substr(0, local.find('.'));
-                if (a != b) break;
+                auto lower = [](std::string s) {
+                    for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    return s;
+                };
+                if (lower(a) != lower(b)) break;
             }
 
             // Percent-decoding. A path is arbitrary bytes, and the shell hooks
@@ -1086,9 +1110,41 @@ void ANSIParser::dispatch_osc(TerminalGrid& grid) {
             // ends up as an argument to chdir() in a forked child.
             if (path.empty() || path[0] != '/') break;
             if (path.find('\0') != std::string::npos) break;
+#if defined(_WIN32)
+            // file:///C:/Users/... names C:/Users/...; the leading slash is
+            // the URL's, not the path's. Git Bash's /c/Users is C:/Users.
+            // Anything else is kept as the shell gave it, and PTYBridge::spawn
+            // falls back if it can't use it.
+            const bool letter = path.size() >= 2 && std::isalpha(static_cast<unsigned char>(path[1]));
+            if (wsl) {
+                std::string unc = "\\\\wsl.localhost" + path;
+                std::replace(unc.begin(), unc.end(), '/', '\\');
+                path = unc;
+            } else if (letter && path.size() >= 3 && path[2] == ':') {
+                path.erase(0, 1);
+            } else if (letter && (path.size() == 2 || path[2] == '/')) {
+                path = std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(path[1])))) + ":" +
+                       (path.size() == 2 ? std::string("/") : path.substr(2));
+            }
+#endif
             grid.set_working_directory(path);
             break;
         }
+#if defined(_WIN32)
+        case 9: {
+            // OSC 9 ; 9 ; path -- ConEmu's current directory, which Windows
+            // Terminal also reads: the one cmd can send, since its prompt
+            // can print the path ($P) but not a URL. Quotes optional.
+            if (pt.compare(0, 2, "9;") != 0) break;
+            std::string path = pt.substr(2);
+            if (path.size() >= 2 && path.front() == '"' && path.back() == '"') path = path.substr(1, path.size() - 2);
+            const bool drive = path.size() >= 3 && std::isalpha(static_cast<unsigned char>(path[0])) &&
+                               path[1] == ':' && (path[2] == '\\' || path[2] == '/');
+            const bool unc = path.compare(0, 2, "\\\\") == 0;
+            if ((drive || unc) && path.find('\0') == std::string::npos) grid.set_working_directory(path);
+            break;
+        }
+#endif
         case 4: {
             // OSC 4 ; index ; spec [; index ; spec ...] -- set or query
             // palette entries. Themes use it to recolour the 256-colour

@@ -27,6 +27,20 @@ public:
     // had to guess.
     void resize_pty(int cols, int rows, int cell_px_w = 0, int cell_px_h = 0);
 
+    // sinkdemo and sinksing play in sink while the shell runs a stub of
+    // each. On Windows the stub (sinkview_main.cpp) waits until demo_end()
+    // lets it go, so the shell doesn't sit at a prompt meanwhile: ConPTY
+    // passes on only what the shell changes, and PowerShell keeps its own
+    // idea of where its prompt is, so a prompt from before the demo came
+    // back as a blank window (sinkdemo) or over the lyrics (sinksing).
+    // demo_begin() before the line goes to the shell; demo_end() once sink
+    // has put its cursor where the prompt should go, which it has ConPTY take
+    // too, then lets the stub go. True when a stub was waiting, and the shell
+    // will print a prompt there itself; false (always, on macOS) when the
+    // caller should ask for one. Called on the demo's thread.
+    void demo_begin();
+    bool demo_end();
+
     // Write input bytes (characters or escapes) to the shell
     bool write_to_pty(const char* data, size_t size);
 
@@ -69,6 +83,20 @@ public:
     };
     static void set_shell_settings(const ShellSettings& settings) { shell_settings_ = settings; }
 
+    // A shell picked for one terminal (the menu's New Tab with Shell), in
+    // place of [shell] command and args; [shell] env and the rest still
+    // apply. Set before spawn(); an empty path means [shell]'s.
+    struct ShellChoice {
+        std::string label;              // as the menu shows it: "PowerShell", "Ubuntu"
+        std::string path;               // the executable
+        std::vector<std::string> args;  // "-d", "Ubuntu" for a WSL distro
+    };
+    void set_shell(const ShellChoice& choice) { shell_choice_ = choice; }
+    const ShellChoice& shell_choice() const { return shell_choice_; }
+    // The shells installed on this machine, in menu order. Empty on macOS,
+    // where sink runs your login shell.
+    static std::vector<ShellChoice> installed_shells();
+
     // `command` as an executable path: as given if it has a '/', else the
     // first match on PATH, in Homebrew's folders, or among /etc/shells.
     // Empty if there's none -- a Mac app started from Finder has a short
@@ -81,12 +109,34 @@ public:
     // before any shell is spawned.
     static void set_output_notify(void (*notify)()) { output_notify_ = notify; }
 
+    // The program spawn() started, by name ("powershell", "cmd", "wsl"):
+    // the tab's title on Windows until the shell sets one, since PowerShell
+    // and cmd never do. Empty on macOS, where shells title their own tabs.
+    const std::string& program_name() const { return program_name_; }
+
 private:
+    std::string program_name_;
+    ShellChoice shell_choice_;
     static void (*output_notify_)();
     static bool shell_integration_enabled_;
     static ShellSettings shell_settings_;
+#if defined(_WIN32)
+    // ConPTY (pty_bridge_win.cpp). HANDLEs, kept as void* so this header
+    // doesn't drag <windows.h> into everything that includes it.
+    void* pseudo_console_ = nullptr;  // HPCON
+    void* input_write_ = nullptr;     // what we write the shell's input to
+    void* output_read_ = nullptr;     // what we read its output from (overlapped)
+    void* read_event_ = nullptr;      // signalled when an overlapped read completes
+    void* stop_event_ = nullptr;      // wakes the reader for shutdown()
+    void* job_ = nullptr;             // the shell and everything it starts
+    void* process_ = nullptr;
+    int cols_ = 0, rows_ = 0;         // as last given to ConPTY
+    void* demo_ready_ = nullptr;      // set by the sinkdemo/sinksing stub as it waits
+    void* demo_done_ = nullptr;       // set by demo_end(), which lets it go
+#else
     int master_fd_ = -1;
     pid_t child_pid_ = -1;
+#endif
     std::atomic<bool> running_{false};
     std::thread read_thread_;
 

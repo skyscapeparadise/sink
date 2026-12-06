@@ -1,5 +1,8 @@
 #include "background_shader.hpp"
 
+#include "gpu_shader.hpp"
+
+#include <string>
 #include <vector>
 
 #include <cmath>
@@ -8,6 +11,157 @@
 
 namespace {
 
+#if !defined(__APPLE__)
+// The shader, once for every backend (gpu_shader.cpp). The Metal one below
+// is the same shader, written for Metal by hand; macOS keeps it until the
+// translated one has been timed against it there.
+const char* kBackgroundGLSL = R"GLSL(#version 450
+layout(location = 0) in vec4 v_color;
+layout(location = 1) in vec2 v_uv;
+layout(location = 0) out vec4 o_color;
+// The gel's noise lattice (see BackgroundShader::init), drawn with
+// wrapping on.
+layout(set = 2, binding = 0) uniform sampler2D u_lattice;
+layout(set = 3, binding = 0) uniform BgUniforms {
+    vec2 size;          // window, in points
+    float time;         // gel churn, seconds
+    float mode;         // 0 gradient, 1 gel
+    float angle;        // gradient direction, radians
+    float count;        // gradient stops
+    float linear_mode;  // 1 when the target is linear (hdr text)
+    float exposure;
+    float hue;          // degrees
+    float sdr_white;    // gpu_shader::target_sdr_white
+    float pad1, pad2;
+    vec4 colors[8];     // sRGB
+} u;
+
+// ---- the gel: photoscoping's nebula ---------------------------------------
+
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+// Value noise on a lattice of random values held in a 256x256 texture: one
+// gather fetches all four corners of a cell, and the gel evaluates this 30
+// times a pixel.
+float value_noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    // Sampling exactly between texel centres i+0.5 and i+1.5 gathers texels
+    // i and i+1 on each axis, returned as (i,i+1y), (i+1x,i+1y), (i+1x,i), (i,i).
+    vec4 g = textureGather(u_lattice, (i + 1.0) / 256.0);
+    float a = g.w, b = g.z, c = g.x, d = g.y;
+    return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+}
+
+// Rotating between octaves keeps the lattice from lining up into streaks.
+const mat2 kOctave = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80));
+
+float fbm(vec2 p) {
+    float sum = 0.0;
+    float amp = 0.5;
+    for (int i = 0; i < 6; ++i) {
+        sum += amp * value_noise(p);
+        p = kOctave * p * 2.03 + vec2(17.1, 9.2);
+        amp *= 0.5;
+    }
+    return sum / 0.984;
+}
+
+// Sparse stars, each breathing slowly at a rate of its own.
+float stars(vec2 px, float cell, float density, float t) {
+    vec2 c = floor(px / cell);
+    float h = hash12(c + 71.3);
+    if (h > density) return 0.0;
+    vec2 at = (vec2(hash12(c + 3.1), hash12(c + 9.7)) * 0.8 + 0.1) * cell;
+    float d = length(px - c * cell - at);
+    float twinkle = 0.4 + 0.6 * hash12(c + 23.9);
+    float breath = 0.7 + 0.3 * sin(t * (0.4 + 1.2 * hash12(c + 5.5)) + 6.2832 * hash12(c + 41.0));
+    return twinkle * breath * exp(-d * d * 1.6);
+}
+
+// Measured in points from the window's top-right corner, so resizing
+// uncovers more of the same sky rather than stretching it.
+vec3 gel(vec2 uv) {
+    vec2 px = vec2(uv.x * u.size.x - u.size.x, uv.y * u.size.y);
+    vec2 p = px / 300.0 + vec2(3.7, 1.9);
+    float t = u.time;
+
+    vec2 q = vec2(fbm(p + vec2(0.021, 0.013) * t),
+                  fbm(p + vec2(5.2, 1.3) - vec2(0.017, 0.024) * t));
+    vec2 r = vec2(fbm(p + 3.2 * q + vec2(1.7, 9.2) + vec2(-0.032, 0.041) * t),
+                  fbm(p + 3.2 * q + vec2(8.3, 2.8) + vec2(0.038, -0.027) * t));
+    float f = fbm(p + 3.0 * r + vec2(0.009, -0.006) * t);
+
+    // Light gathers near the top and falls away to the bottom.
+    vec2 n = px / max(u.size.y, 1.0);
+    float fall = 1.0 - smoothstep(0.05, 1.05, n.y);
+    vec2 g = (n - vec2(-0.30, 0.28)) * vec2(1.5, 2.1);
+    float glow = exp(-dot(g, g));
+
+    vec3 kVoid = u.colors[0].rgb, kDeep = u.colors[1].rgb, kPlum = u.colors[2].rgb;
+    vec3 kOrchid = u.colors[3].rgb, kVeil = u.colors[4].rgb;
+
+    vec3 col = kVoid;
+    col = mix(col, kDeep, clamp(f * f * 2.2, 0.0, 1.0) * (0.35 + 0.65 * fall));
+    col = mix(col, kPlum, clamp(length(q) * 0.9 - 0.35, 0.0, 1.0) * fall * (0.4 + 0.6 * glow));
+    col = mix(col, kOrchid, smoothstep(0.55, 0.95, f) * glow * fall);
+    col += kVeil * pow(smoothstep(0.62, 1.0, f * (0.6 + 0.6 * r.x)), 3.0) * glow * 0.45;
+
+    // Dust lanes where the warp folds over itself.
+    float lane = smoothstep(0.30, 0.62, r.y) * 0.65 + 0.35;
+    col *= mix(1.0, lane, 0.85 * fall);
+
+    float s = stars(px, 46.0, 0.10, t) + 0.6 * stars(px + 400.0, 23.0, 0.05, t);
+    col += vec3(0.85, 0.80, 1.0) * s * (1.0 - smoothstep(0.35, 0.8, f)) * 0.55;
+    return col;
+}
+
+// ---- the gradient -----------------------------------------------------------
+
+vec3 gradient(vec2 uv) {
+    vec2 dir = vec2(cos(u.angle), sin(u.angle));
+    vec2 pt = (uv - 0.5) * u.size;
+    // Scaled so the far corners land exactly on the first and last stop.
+    float reach = 0.5 * (abs(u.size.x * dir.x) + abs(u.size.y * dir.y));
+    float t = clamp(dot(pt, dir) / max(reach, 1.0) * 0.5 + 0.5, 0.0, 1.0);
+    int n = max(int(u.count), 1);
+    if (n == 1) return u.colors[0].rgb;
+    float seg = t * float(n - 1);
+    int i = min(int(seg), n - 2);
+    return mix(u.colors[i].rgb, u.colors[i + 1].rgb, seg - float(i));
+}
+
+void main() {
+    vec3 col = u.mode > 0.5 ? gel(v_uv) : gradient(v_uv);
+
+    // Hue rotation and exposure, as the video background gets them.
+    float a = u.hue * 0.0174532925;
+    float cosA = cos(a), sinA = sin(a);
+    mat3 m = mat3(
+        vec3(0.213 + cosA*0.787 - sinA*0.213, 0.213 - cosA*0.213 + sinA*0.143, 0.213 - cosA*0.213 - sinA*0.787),
+        vec3(0.715 - cosA*0.715 - sinA*0.715, 0.715 + cosA*0.285 + sinA*0.140, 0.715 - cosA*0.715 + sinA*0.715),
+        vec3(0.072 - cosA*0.072 + sinA*0.928, 0.072 - cosA*0.072 - sinA*0.283, 0.072 + cosA*0.928 + sinA*0.072));
+    col = clamp(m * col, 0.0, 1.0) * u.exposure;
+
+    // Dither: dark gradients band visibly in 8 bits without it.
+    vec2 frag = gl_FragCoord.xy;
+    float dither = (hash12(frag) + hash12(frag.yx + 7.0) - 1.0) / 255.0;
+    col = clamp(col + dither, 0.0, 1.0);
+    if (u.linear_mode > 0.5) col = pow(col, vec3(2.2));
+    col *= u.sdr_white;
+    // SDL's vertex color is opaque white here. Read anyway, so Direct3D
+    // finds both of the vertex shader's outputs read (user_shader.cpp).
+    o_color = vec4(col, v_color.a);
+}
+)GLSL";
+#endif
+
+#if defined(__APPLE__)
 // Same shader ABI as hue_shift.cpp: SDL's built-in vertex shader feeds
 // locn0 (color) and locn1 (texcoord); uniforms at buffer(0); entry "main0".
 const char* kBackgroundMSL = R"MSL(
@@ -30,7 +184,8 @@ struct BgUniforms {
     float linear_mode;  // 1 when the target is linear (hdr text)
     float exposure;
     float hue;          // degrees
-    float pad0, pad1, pad2;
+    float sdr_white;    // gpu_shader::target_sdr_white
+    float pad1, pad2;
     float4 colors[8];   // sRGB
 };
 
@@ -165,11 +320,13 @@ fragment main0_out main0(main0_in in [[stage_in]],
     return out;
 }
 )MSL";
+#endif
 
 struct Uniforms {
     float size[2];
     float time, mode, angle, count, linear_mode, exposure, hue;
-    float pad[3];
+    float sdr_white;  // only the GLSL shader reads it: on a Mac it's 1
+    float pad[2];
     float colors[8][4];
 };
 static_assert(sizeof(Uniforms) == 48 + 128, "must match BgUniforms in the shader");
@@ -182,6 +339,16 @@ bool BackgroundShader::init(SDL_Renderer* renderer, bool linear_colorspace) {
     cleanup();
     linear_colorspace_ = linear_colorspace;
     device_ = SDL_GetGPURendererDevice(renderer);
+#if !defined(__APPLE__)
+    std::string error;
+    shader_ = gpu_shader::create_fragment_from_glsl(device_, kBackgroundGLSL, "background", 1, 1, &error);
+    if (!shader_) {
+        std::cerr << "Background shader: " << error << " -- gradient and gel backgrounds fall back to a solid color"
+                  << std::endl;
+        device_ = nullptr;
+        return false;
+    }
+#else
     if (!device_ || !(SDL_GetGPUShaderFormats(device_) & SDL_GPU_SHADERFORMAT_MSL)) {
         std::cerr << "Background shader: needs the GPU renderer with MSL -- gradient and gel backgrounds "
                      "fall back to a solid color" << std::endl;
@@ -204,6 +371,7 @@ bool BackgroundShader::init(SDL_Renderer* renderer, bool linear_colorspace) {
         device_ = nullptr;
         return false;
     }
+#endif
 
     SDL_GPURenderStateCreateInfo state_info;
     SDL_zero(state_info);
@@ -275,6 +443,7 @@ void BackgroundShader::draw(SDL_Renderer* renderer, const Params& p) {
     u.linear_mode = linear_colorspace_ ? 1.0f : 0.0f;
     u.exposure = p.exposure;
     u.hue = p.hue_degrees;
+    u.sdr_white = gpu_shader::target_sdr_white(renderer);
     for (int i = 0; i < 8; ++i) {
         u.colors[i][0] = p.colors[i].r;
         u.colors[i][1] = p.colors[i].g;
@@ -283,6 +452,14 @@ void BackgroundShader::draw(SDL_Renderer* renderer, const Params& p) {
     }
     SDL_SetGPURenderStateFragmentUniforms(state_, 0, &u, sizeof(u));
     SDL_SetGPURenderState(renderer, state_);
+#if !defined(__APPLE__)
+    // The lattice repeats: the noise reads it far past its edges. (The Metal
+    // shader declares a sampler of its own that does.)
+    SDL_SetRenderTextureAddressMode(renderer, SDL_TEXTURE_ADDRESS_WRAP, SDL_TEXTURE_ADDRESS_WRAP);
+#endif
     SDL_RenderTexture(renderer, white_, nullptr, nullptr);
+#if !defined(__APPLE__)
+    SDL_SetRenderTextureAddressMode(renderer, SDL_TEXTURE_ADDRESS_AUTO, SDL_TEXTURE_ADDRESS_AUTO);
+#endif
     SDL_SetGPURenderState(renderer, nullptr);
 }

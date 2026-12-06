@@ -1,0 +1,41 @@
+sink's change to SDL 3.4.18 (zlib license: this is an altered version).
+
+HDR text on Direct3D 12: let a window have the scRGB swapchain
+(SDL_GPU_SWAPCHAINCOMPOSITION_HDR_EXTENDED_LINEAR) at all. Whether a window
+can have a composition is checked by asking its current swapchain whether
+it presents that composition's color space. Until the composition is set,
+that's the 8-bit SDR swapchain, and Windows presents scRGB (linear, G10)
+only from a 16-bit float one, so the answer was always no, with HDR on or
+off. SDL_SetGPUSwapchainParameters then failed, the renderer went on
+drawing linear values into the 8-bit swapchain, and every color came out
+far too dark.
+
+scRGB skips that check; the format check before it has already confirmed
+the 16-bit float format can be displayed. Windows has presented scRGB from
+flip-model swapchains since Windows 10 1709 (sink needs 1809), in the
+display's range with HDR on and clipped to SDR white with it off. The HDR10
+composition keeps the check.
+
+Applied by vendor/build_sdl3.sh and vendor/build_windows_deps.sh (on macOS it
+changes nothing: Direct3D 12 isn't built there).
+
+--- a/src/gpu/d3d12/SDL_gpu_d3d12.c
++++ b/src/gpu/d3d12/SDL_gpu_d3d12.c
+@@ -6670,7 +6670,16 @@
+     }
+ 
+     // Check the color space support if necessary
+-    if (swapchainComposition != SDL_GPU_SWAPCHAINCOMPOSITION_SDR) {
++    /* sink: but not for scRGB (HDR_EXTENDED_LINEAR). The check asks the
++     * window's current swapchain, which is the 8-bit SDR one until this
++     * composition is set, and Windows only presents scRGB from a 16-bit float
++     * swapchain: the answer was always no, HDR on or off, so the extended
++     * range was never used. Every flip-model swapchain in the 16-bit float
++     * format, which the format check above has confirmed, presents scRGB from
++     * Windows 10 1709 on, with HDR on (in the display's range) or off
++     * (clipped to SDR white). */
++    if (swapchainComposition != SDL_GPU_SWAPCHAINCOMPOSITION_SDR &&
++        swapchainComposition != SDL_GPU_SWAPCHAINCOMPOSITION_HDR_EXTENDED_LINEAR) {
+         IDXGISwapChain3_CheckColorSpaceSupport(
+             windowData->swapchain,
+             SwapchainCompositionToColorSpace[swapchainComposition],

@@ -1122,6 +1122,21 @@ void TerminalGrid::clear_screen() {
     saved_cursor_row_ = 0;
 }
 
+void TerminalGrid::clear_screen_except(int first, int last) {
+    input_anchor_.refind = input_anchor_.valid;
+    images_.clear_placements();
+    if (!cells_.empty() && cols_ > 0) {
+        const Cell* blank = blank_row();
+        for (int r = 0; r < rows_; ++r) {
+            if (r >= first && r <= last) continue;
+            std::copy(blank, blank + cols_, row_data(r));
+            if (r < static_cast<int>(row_wrapped_.size())) row_wrapped_[r] = false;
+            if (r < static_cast<int>(row_prompt_.size())) row_prompt_[r] = false;
+        }
+    }
+    wrap_pending_ = false;
+}
+
 void TerminalGrid::set_max_scrollback(size_t lines) {
     max_scrollback_size_ = lines;
     if (scrollback_history_.size() > max_scrollback_size_) {
@@ -2778,7 +2793,13 @@ std::string TerminalGrid::get_all_text() const {
                     limit_col--;
                 }
             }
-            
+
+            // As get_selected_text writes cells: clusters whole, and not the
+            // trailing half of a double-width pair (no codepoint, so a NUL).
+            for (int c = 0; c <= limit_col; ++c) {
+                if (!(row_cells[c].attrs & ATTR_WIDE_CONT)) append_cell_utf8(row_cells[c], text);
+            }
+
             if (!is_wrapped && r < total_rows - 1) {
                 text += "\n";
             }

@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct GlyphInfo {
@@ -46,9 +47,16 @@ public:
         std::string path;
         std::string family;  // the face to use when the file holds several
         std::string style;
+        int face = -1;       // or its index, when the lookup knows it
     };
     using FontLookup = std::function<std::optional<NamedFont>(const std::string& name)>;
     static void set_font_lookup(FontLookup lookup) { font_lookup_ = std::move(lookup); }
+
+    // The system's own fallback: a font that has a codepoint nothing in the
+    // chain below covers (DirectWrite's on Windows). Asked once per such
+    // codepoint; what it finds joins the chain. Optional.
+    using FallbackLookup = std::function<std::optional<NamedFont>(char32_t codepoint)>;
+    static void set_fallback_lookup(FallbackLookup lookup) { fallback_lookup_ = std::move(lookup); }
 
     // Whether `font` -- a path, or a name the lookup knows -- can be opened.
     static bool can_open(const std::string& font);
@@ -129,10 +137,21 @@ private:
     // the remaining math and technical symbols. The CJK face follows, then emoji, which stays last because it is the only
     // colour font and the only one whose glyphs are square rather than
     // cell-shaped.
-    std::vector<TTF_Font*> fallback_fonts_;
+    //
+    // On Windows the chain is Consolas, Segoe UI Symbol and Microsoft YaHei
+    // for the same purposes, Segoe UI Emoji for emoji, and then whatever
+    // DirectWrite's fallback finds (fallback_lookup_), added as it's needed.
+    mutable std::vector<TTF_Font*> fallback_fonts_;
     TTF_Font* first_fallback_with(char32_t codepoint) const;
+    // For the system fallback: the size the faces are opened at, the files
+    // already in the chain, and codepoints it had nothing for.
+    float fallback_size_ = 0.0f;
+    mutable std::unordered_set<std::string> fallback_files_;
+    mutable std::unordered_set<char32_t> fallback_misses_;
+    void clear_fallbacks();
     static std::string bundled_fallback_path_;
     static FontLookup font_lookup_;
+    static FallbackLookup fallback_lookup_;
     TTF_Font* ligature_font_ = nullptr; // same face as font_, ~2x point size
     SDL_Texture* atlas_texture_ = nullptr;
     mutable SDL_Texture* dynamic_atlas_texture_ = nullptr;

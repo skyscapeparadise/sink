@@ -297,6 +297,7 @@ private:
     bool edit_cancel_hovered_ = false;
 
     void init_layout();
+    void load_ui_font(float scale);
     // The background card's second row -- fit, angle, roughness, "use
     // theme's color" -- is there only for kinds with one; without it,
     // everything below moves up by kKindRowH and the window is that much
@@ -304,7 +305,10 @@ private:
     static constexpr float kKindRowH = 36.0f;
     static constexpr float kWindowH = 640.0f;
     float shift_ = 0.0f;
+    float font_scale_ = 0.0f;  // the scale the font was last rasterized at
     bool has_kind_row() const;
+    bool uses_background_color() const;
+    static SDL_FRect color_reset_rect(const std::string& kind);
     float Y(float y) const { return y >= 186.0f ? y + shift_ : y; }
     void update_slider_value(int slider_id, float mouse_x);
     void draw_text(const std::string& text, float x, float y, const SDL_FColor& color, bool monospace = false);

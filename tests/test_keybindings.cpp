@@ -49,6 +49,46 @@ static void test_parse() {
     CHECK(key("f21") == "(none)");
 }
 
+#if defined(_WIN32)
+// Windows' defaults: Ctrl+Shift for the terminal's commands, leaving Ctrl
+// alone to the shell.
+static void test_defaults() {
+    std::vector<Binding> b = resolve({});
+    for (const Action& a : actions()) {
+        for (const std::string& k : default_keys(a)) {
+            CHECK(parse_chord(k).has_value());
+            CHECK(!is_reserved(*parse_chord(k)));
+            CHECK(!parse_chord(k)->cmd);  // the Windows key is Windows'
+        }
+    }
+    CHECK(find(b, *parse_chord("ctrl+shift+t"))->action == "new_tab");
+    CHECK(find(b, *parse_chord("ctrl+shift+c"))->action == "copy");
+    CHECK(find(b, *parse_chord("ctrl+shift+v"))->action == "paste");
+    CHECK(find(b, *parse_chord("ctrl+tab"))->action == "next_tab");
+    CHECK(find(b, *parse_chord("ctrl+shift+tab"))->action == "previous_tab");
+    CHECK(find(b, *parse_chord("ctrl+alt+9"))->action == "select_last_tab");
+    CHECK(find(b, *parse_chord("alt+shift+plus"))->action == "split_right");
+    CHECK(find(b, *parse_chord("ctrl+,"))->action == "settings");
+    // What the shell needs stays the shell's.
+    for (const char* k : { "ctrl+c", "ctrl+d", "ctrl+w", "ctrl+v", "ctrl+z", "ctrl+r", "ctrl+l", "ctrl+a" }) {
+        CHECK(!find(b, *parse_chord(k)));
+    }
+    CHECK(label(*key_for(b, "new_tab")) == "Ctrl+Shift+T");
+    CHECK(label(*key_for(b, "select_pane_left")) == "Alt+Left");
+    CHECK(label(*key_for(b, "zoom_pane")) == "Ctrl+Shift+Enter");
+    CHECK(label(*key_for(b, "font_bigger")) == "Ctrl+=");
+    CHECK(is_reserved(*parse_chord("alt+f4")) && is_reserved(*parse_chord("cmd+e")));
+}
+
+static void test_user_bindings() {
+    std::vector<Problem> problems;
+    std::vector<Binding> b = resolve({ { "ctrl+shift+e", "split_right", "", false, 3 },
+                                       { "alt+f4", "copy", "", false, 4 } }, &problems);
+    CHECK(find(b, *parse_chord("ctrl+shift+e"))->action == "split_right");
+    CHECK(!find(b, *parse_chord("alt+shift+=")));  // moved, so freed
+    CHECK(problems.size() == 1 && problems[0].message.find("belongs to Windows") != std::string::npos);
+}
+#else
 static void test_defaults() {
     std::vector<Binding> b = resolve({});
     const Binding* d = find(b, *parse_chord("cmd+d"));
@@ -104,6 +144,7 @@ static void test_user_bindings() {
                                           { "cmd+d", "split_right", "", false, 2 } });
     CHECK(find(both, *parse_chord("cmd+d")) && find(both, *parse_chord("cmd+shift+e")));
 }
+#endif
 
 int main() {
     test_parse();

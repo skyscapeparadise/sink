@@ -37,6 +37,14 @@ add_compile_definitions(
     SINK_VERSION_NUM=${SINK_VERSION_NUM}
 )
 
+# Where a packaged sink looks for updates, and the EdDSA key it trusts them
+# from -- the same on both systems: one appcast, attached to the latest GitHub
+# release, with an item for each (releases/publish_update.sh). macOS reads
+# these from Info.plist, which releases/package.sh fills in from these two
+# lines; Windows from sink.exe's resources (windows/sink.rc.in).
+set(SINK_UPDATE_FEED_URL "https://github.com/skyscapeparadise/sink/releases/latest/download/appcast.xml")
+set(SINK_UPDATE_PUBLIC_KEY "C8yQWWr+t9Z2xCdOovTL0KPcM0JFrLmR9vLdC4R2XrE=")
+
 # Default to an optimized build. With CMAKE_BUILD_TYPE unset CMake passes no
 # -O flag at all, so every build -- including the one that gets packaged into
 # sink.app -- was compiled at -O0. On the parser benchmark that costs between
@@ -67,13 +75,39 @@ message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 # Applies to every target, tests included, so the suites run with the same
 # checks the app ships with. Vendored libraries are built by their own scripts
 # and are not affected.
-add_compile_definitions(_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST)
-add_compile_options(
-    -fstack-protector-strong
-    -ftrivial-auto-var-init=zero
-    -Wformat
-    -Werror=format-security
-)
+if(MSVC)
+    # MSVC's nearest equivalents. /GS is its stack protector (on by default;
+    # stated so it can't quietly go away), /guard:cf is control-flow guard, and
+    # /CETCOMPAT opts into hardware shadow stacks where the CPU has them.
+    # _MSVC_STL_HARDENING (VS 17.14 and later) is the counterpart of libc++'s
+    # fast hardening mode: bounds checks on operator[], front(), back() and the
+    # like, which stop the program rather than read past the end. MSVC has
+    # no supported equivalent of -ftrivial-auto-var-init; that one stays open
+    # (see docs/windows-port.md).
+    #
+    # /utf-8: sources and string literals are UTF-8 (box drawing, emoji in the
+    # tests); without it MSVC reads them in the system code page.
+    # /Zc:__cplusplus: report the real standard rather than 199711L.
+    add_compile_options(/GS /guard:cf /utf-8 /permissive- /Zc:__cplusplus /Zc:preprocessor)
+    add_link_options(/guard:cf /CETCOMPAT /DYNAMICBASE /HIGHENTROPYVA)
+    # windows.h: no min/max macros (they break std::min), and skip the rarely
+    # used parts. Windows 10 1809 is the floor: it's where ConPTY arrived.
+    add_compile_definitions(_MSVC_STL_HARDENING=1)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 NTDDI_VERSION=0x0A000006)
+    # POSIX headers MSVC lacks but that have a direct equivalent (strings.h).
+    include_directories(BEFORE SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/src/compat/win")
+    # WIC for pictures (picture.cpp) and the COM it runs on.
+    # comctl32 for window subclassing and dwmapi for the frame (win_frame.cpp).
+    link_libraries(windowscodecs shlwapi ole32 comctl32 dwmapi dcomp dwrite)
+else()
+    add_compile_definitions(_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST)
+    add_compile_options(
+        -fstack-protector-strong
+        -ftrivial-auto-var-init=zero
+        -Wformat
+        -Werror=format-security
+    )
+endif()
 
 # Every function starts on a 64-byte (cache line) boundary. Without this, where
 # a hot loop lands relative to cache lines depends on the size of everything
@@ -83,7 +117,9 @@ add_compile_options(
 # function's internal layout no longer depends on its neighbours, and
 # benchmarks of two builds compare the code rather than where it happened to
 # land. Here, not only in the benchmark build, so what's measured is what ships.
-add_compile_options(-falign-functions=64)
+if(NOT MSVC)
+    add_compile_options(-falign-functions=64)
+endif()
 
 # ThreadSanitizer, for finding data races between sink's threads (pty readers,
 # video decoding, sinkdemo, and parsing once it moves off the main thread --
@@ -106,9 +142,10 @@ endif()
 # whatever macOS the build machine runs, which is how 0.11 shipped an SDL3
 # that needs macOS 27 in an app that promises 26.
 set(SINK_VENDORED_SDL3 "${CMAKE_CURRENT_SOURCE_DIR}/vendor/sdl3")
-if(EXISTS "${SINK_VENDORED_SDL3}/lib/cmake/SDL3/SDL3Config.cmake")
+if(EXISTS "${SINK_VENDORED_SDL3}/lib/cmake/SDL3/SDL3Config.cmake" OR EXISTS "${SINK_VENDORED_SDL3}/cmake/SDL3Config.cmake")
     message(STATUS "Using vendored SDL3: ${SINK_VENDORED_SDL3}")
-    set(SDL3_DIR "${SINK_VENDORED_SDL3}/lib/cmake/SDL3")
+    # lib/cmake/SDL3 on macOS; SDL installs to cmake/ on Windows. The prefix
+    # path below finds either.
     list(PREPEND CMAKE_PREFIX_PATH "${SINK_VENDORED_SDL3}")
 else()
     message(WARNING
@@ -121,7 +158,7 @@ find_package(SDL3 3.4.0 REQUIRED)
 # ~2.2MB for a Unicode backend harfbuzz has built in, and a font technology
 # (SIL Graphite) sink never loads.
 set(SINK_VENDORED_TEXT "${CMAKE_CURRENT_SOURCE_DIR}/vendor/textstack")
-if(EXISTS "${SINK_VENDORED_TEXT}/lib/cmake/SDL3_ttf/SDL3_ttfConfig.cmake")
+if(EXISTS "${SINK_VENDORED_TEXT}/lib/cmake/SDL3_ttf/SDL3_ttfConfig.cmake" OR EXISTS "${SINK_VENDORED_TEXT}/cmake/SDL3_ttfConfig.cmake")
     message(STATUS "Using vendored SDL3_ttf + HarfBuzz: ${SINK_VENDORED_TEXT}")
     list(PREPEND CMAKE_PREFIX_PATH "${SINK_VENDORED_TEXT}")
 else()
@@ -134,7 +171,7 @@ find_package(SDL3_ttf REQUIRED)
 # Homebrew's enables every format, pulling ~12MB of AVIF/JXL/TIFF/WebP decoders
 # and their deps into the bundle for what amounts to two SVG logos.
 set(SINK_VENDORED_SDL3_IMAGE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/sdl3_image")
-if(EXISTS "${SINK_VENDORED_SDL3_IMAGE}/lib/cmake/SDL3_image/SDL3_imageConfig.cmake")
+if(EXISTS "${SINK_VENDORED_SDL3_IMAGE}/lib/cmake/SDL3_image/SDL3_imageConfig.cmake" OR EXISTS "${SINK_VENDORED_SDL3_IMAGE}/cmake/SDL3_imageConfig.cmake")
     message(STATUS "Using vendored SDL3_image: ${SINK_VENDORED_SDL3_IMAGE}")
     list(PREPEND CMAKE_PREFIX_PATH "${SINK_VENDORED_SDL3_IMAGE}")
 else()
@@ -148,16 +185,30 @@ find_package(SDL3_image REQUIRED)
 # built static by vendor/build_shader_compiler.sh). Required: there's no system
 # copy to fall back to.
 set(SINK_SHADERC "${CMAKE_CURRENT_SOURCE_DIR}/vendor/shaderc")
-if(NOT EXISTS "${SINK_SHADERC}/lib/libglslang.a" OR NOT EXISTS "${SINK_SHADERC}/lib/libspirv-cross-msl.a")
-    message(FATAL_ERROR "The vendored shader compiler isn't built. Run ./build.sh, or vendor/build_shader_compiler.sh.")
+# Static libraries are libfoo.a on macOS and foo.lib with MSVC.
+if(MSVC)
+    set(SINK_STATIC_LIB "<name>.lib")
+else()
+    set(SINK_STATIC_LIB "lib<name>.a")
+endif()
+function(sink_static_lib out name)
+    string(REPLACE "<name>" "${name}" file "${SINK_STATIC_LIB}")
+    set(${out} "${SINK_SHADERC}/lib/${file}" PARENT_SCOPE)
+endfunction()
+sink_static_lib(SINK_GLSLANG_LIB glslang)
+sink_static_lib(SINK_CROSS_MSL_LIB spirv-cross-msl)
+if(NOT EXISTS "${SINK_GLSLANG_LIB}" OR NOT EXISTS "${SINK_CROSS_MSL_LIB}")
+    message(FATAL_ERROR "The vendored shader compiler isn't built. Run ./build.sh, or vendor/build_shader_compiler.sh "
+                        "(vendor/build_windows_deps.sh on Windows).")
 endif()
 add_library(sink_shader_compiler STATIC src/user_shader.cpp)
 target_include_directories(sink_shader_compiler PUBLIC src)
 target_include_directories(sink_shader_compiler SYSTEM PRIVATE "${SINK_SHADERC}/include" "${SINK_SHADERC}/include/spirv_cross")
 foreach(lib glslang MachineIndependent GenericCodeGen OSDependent SPIRV glslang-default-resource-limits
-            spirv-cross-msl spirv-cross-glsl spirv-cross-core)
-    if(EXISTS "${SINK_SHADERC}/lib/lib${lib}.a")
-        target_link_libraries(sink_shader_compiler PRIVATE "${SINK_SHADERC}/lib/lib${lib}.a")
+            spirv-cross-msl spirv-cross-hlsl spirv-cross-glsl spirv-cross-core)
+    sink_static_lib(path ${lib})
+    if(EXISTS "${path}")
+        target_link_libraries(sink_shader_compiler PRIVATE "${path}")
     endif()
 endforeach()
 
@@ -176,15 +227,85 @@ else()
         "before packaging a release.")
 endif()
 
-# Find FFmpeg using pkg-config
-# zlib, for kitty graphics' o=z compression. The SDK's own; nothing to bundle.
+# zlib, for kitty graphics' o=z compression. The SDK's own on macOS; Windows
+# has none, so there it's vendored (vendor/build_windows_deps.sh).
+if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendor/zlib/include/zlib.h")
+    set(ZLIB_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/vendor/zlib")
+    set(ZLIB_USE_STATIC_LIBS OFF)
+endif()
 find_package(ZLIB REQUIRED)
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(AVCODEC REQUIRED IMPORTED_TARGET libavcodec)
-pkg_check_modules(AVFORMAT REQUIRED IMPORTED_TARGET libavformat)
-pkg_check_modules(AVUTIL REQUIRED IMPORTED_TARGET libavutil)
-pkg_check_modules(SWSCALE REQUIRED IMPORTED_TARGET libswscale)
+# Find FFmpeg. pkg-config on macOS; Windows has no pkg-config, so there the
+# same PkgConfig:: targets are made by hand from vendor/ffmpeg's import
+# libraries and DLLs.
+if(WIN32)
+    set(SINK_HAVE_FFMPEG ON)
+    foreach(pair "AVCODEC;avcodec" "AVFORMAT;avformat" "AVUTIL;avutil" "SWSCALE;swscale")
+        list(GET pair 0 var)
+        list(GET pair 1 name)
+        file(GLOB dll "${SINK_VENDORED_FFMPEG}/bin/${name}-*.dll")
+        set(implib "${SINK_VENDORED_FFMPEG}/lib/${name}.lib")
+        if(NOT dll OR NOT EXISTS "${implib}")
+            set(SINK_HAVE_FFMPEG OFF)
+            break()
+        endif()
+        add_library(PkgConfig::${var} SHARED IMPORTED)
+        set_target_properties(PkgConfig::${var} PROPERTIES
+            IMPORTED_LOCATION "${dll}"
+            IMPORTED_IMPLIB "${implib}"
+            INTERFACE_INCLUDE_DIRECTORIES "${SINK_VENDORED_FFMPEG}/include")
+    endforeach()
+    if(NOT SINK_HAVE_FFMPEG)
+        # Bring-up only: without FFmpeg, the targets that need it (sink itself
+        # among them) are left out, and the parser, grid and pty tests build.
+        message(WARNING "Vendored FFmpeg not found in ${SINK_VENDORED_FFMPEG}; "
+                        "skipping sink and every target that plays video.")
+    endif()
+else()
+    set(SINK_HAVE_FFMPEG ON)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(AVCODEC REQUIRED IMPORTED_TARGET libavcodec)
+    pkg_check_modules(AVFORMAT REQUIRED IMPORTED_TARGET libavformat)
+    pkg_check_modules(AVUTIL REQUIRED IMPORTED_TARGET libavutil)
+    pkg_check_modules(SWSCALE REQUIRED IMPORTED_TARGET libswscale)
+endif()
+
+# Windows looks for DLLs next to the executable, so copy every DLL a target
+# links (SDL3, SDL3_ttf, FreeType, zlib, FFmpeg...) there after it builds.
+# (macOS finds the dylibs through rpaths into vendor/ instead.)
+# All of them rather than $<TARGET_RUNTIME_DLLS>, which only knows the
+# libraries linked directly and so misses FreeType and HarfBuzz behind SDL3_ttf.
+if(WIN32)
+    # (and OpenConsole.exe, which the bundled conpty.dll starts: vendor/conpty)
+    file(GLOB SINK_RUNTIME_DLLS "${CMAKE_CURRENT_SOURCE_DIR}/vendor/*/bin/*.dll"
+                                "${CMAKE_CURRENT_SOURCE_DIR}/vendor/conpty/bin/OpenConsole.exe")
+    # And Microsoft's shader compiler from the Windows SDK (dxcompiler.dll,
+    # with dxil.dll, which signs what it makes; both redistributable):
+    # gpu_shader.cpp compiles shaders to DXIL with it as sink runs.
+    set(SINK_SDK_BIN "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64")
+    foreach(dll dxcompiler dxil)
+        if(NOT EXISTS "${SINK_SDK_BIN}/${dll}.dll")
+            message(FATAL_ERROR "${dll}.dll isn't in the Windows SDK at ${SINK_SDK_BIN}")
+        endif()
+        list(APPEND SINK_RUNTIME_DLLS "${SINK_SDK_BIN}/${dll}.dll")
+    endforeach()
+endif()
+function(sink_copy_runtime_dlls target)
+    if(WIN32 AND SINK_RUNTIME_DLLS)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SINK_RUNTIME_DLLS} $<TARGET_FILE_DIR:${target}>)
+    endif()
+endfunction()
+
+# The two sources with a separate Windows implementation behind the same
+# header: the pty (ConPTY there) and private_files (ACLs rather than modes).
+if(WIN32)
+    set(SINK_PTY_SOURCE src/pty_bridge_win.cpp)
+    set(SINK_PRIVATE_FILES_SOURCE src/private_files_win.cpp)
+else()
+    set(SINK_PTY_SOURCE src/pty_bridge.cpp)
+    set(SINK_PRIVATE_FILES_SOURCE src/private_files.cpp)
+endif()
 
 # Shell integration scripts (shell-integration/), embedded in the binary so
 # the app installs exactly the version it was built with. Regenerated when a
@@ -194,6 +315,7 @@ set(SHELL_INTEGRATION_FILES
     ${CMAKE_SOURCE_DIR}/shell-integration/zsh/.zshenv
     ${CMAKE_SOURCE_DIR}/shell-integration/zsh/sink-integration.zsh
     ${CMAKE_SOURCE_DIR}/shell-integration/bash/sink.bash
+    ${CMAKE_SOURCE_DIR}/shell-integration/powershell/sink.ps1
 )
 add_custom_command(
     OUTPUT ${SHELL_INTEGRATION_INC}
@@ -206,8 +328,8 @@ add_custom_command(
 )
 # What a target needs to spawn shells (PTYBridge) with the integration.
 set(SHELL_SPAWN_SOURCES
-    src/pty_bridge.cpp
-    src/private_files.cpp
+    ${SINK_PTY_SOURCE}
+    ${SINK_PRIVATE_FILES_SOURCE}
     src/shell_integration.cpp
     ${SHELL_INTEGRATION_INC}
 )
@@ -225,6 +347,8 @@ set(SOURCES
     src/prompt_editing.cpp
     src/ansi_parser.cpp
     src/video_engine.cpp
+    src/hlg_video.cpp
+    src/video_d3d12.cpp
     src/settings_ui.cpp
     src/sink_demo.cpp
     src/config.cpp
@@ -237,6 +361,7 @@ set(SOURCES
     src/crt_shader.cpp
     src/background_shader.cpp
     src/shader_background.cpp
+    src/gpu_shader.cpp
     src/sinkview.cpp
     src/picture.cpp
 )
@@ -244,8 +369,17 @@ set(SOURCES
 # macOS Cocoa Menu Integration
 if(APPLE)
     list(APPEND SOURCES src/macos_menu.mm)
+elseif(WIN32)
+    # The same interface (macos_menu.h), for Windows.
+    list(APPEND SOURCES src/platform_win.cpp src/print_win.cpp src/win_frame.cpp src/win_update.cpp src/title_bar.cpp)
+    # sink.exe's icon (windows/sink.ico, made by tools/make_windows_icon.ps1)
+    # and version information.
+    set(SINK_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/windows/sink.ico")
+    configure_file(windows/sink.rc.in ${CMAKE_BINARY_DIR}/generated/sink.rc @ONLY)
+    list(APPEND SOURCES ${CMAKE_BINARY_DIR}/generated/sink.rc windows/sink.manifest)
 endif()
 
+if(SINK_HAVE_FFMPEG)
 # Renamed executable target to "sink"
 add_executable(sink ${SOURCES})
 target_include_directories(sink PRIVATE ${CMAKE_BINARY_DIR}/generated)
@@ -277,6 +411,25 @@ if(NOT APPLE AND NOT WIN32)
     endif()
 endif()
 
+# Windows: the resources macOS keeps in sink.app/Contents/Resources go in a
+# `resources` folder beside sink.exe (see get_bundle_resource_path in
+# platform_win.cpp), so a build runs straight from the build directory.
+if(WIN32)
+    set(SINK_RESOURCE_FILES
+        backgrounds/sinkpool.mp4
+        fonts/MonaspaceNeon-Regular.otf
+        fonts/MonaSans-VariableFont.ttf
+        logos/sinklogo.svg
+        logos/rainlogo.svg)
+    list(TRANSFORM SINK_RESOURCE_FILES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+    add_custom_command(TARGET sink POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:sink>/resources/demo
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SINK_RESOURCE_FILES} $<TARGET_FILE_DIR:sink>/resources
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/demo/splash.dat
+                $<TARGET_FILE_DIR:sink>/resources/demo)
+endif()
+endif() # SINK_HAVE_FFMPEG
+
 # Parser/grid unit tests: no window or PTY, so only the sources the grid
 # pulls in (font_manager for the render path's symbols) are needed.
 enable_testing()
@@ -286,8 +439,8 @@ add_executable(sink_tests
     src/sync_output.cpp
     src/sinkview.cpp
     src/picture.cpp
-    src/pty_bridge.cpp
-    src/private_files.cpp
+    ${SINK_PTY_SOURCE}
+    ${SINK_PRIVATE_FILES_SOURCE}
     src/shell_integration.cpp
     ${SHELL_INTEGRATION_INC}
     src/prompt_editing.cpp
@@ -313,9 +466,15 @@ add_test(NAME ansi_parser COMMAND sink_tests)
 # code main.cpp calls -- and asks the shell where its cursor ended up. Never
 # opens a window or touches the mouse, so it runs while the machine is in use.
 # Labelled "integration" since it spawns shells and depends on their timing.
+# On Windows the shells run through PTYBridge (ConPTY, as in the app): Git
+# Bash with the bash scenarios, and PowerShell with the single-line ones.
+if(WIN32)
+    set(SINK_E2E_PTY ${SINK_PTY_SOURCE})
+endif()
 add_executable(prompt_editing_e2e
     tests/prompt_editing_e2e.cpp
-    src/private_files.cpp
+    ${SINK_E2E_PTY}
+    ${SINK_PRIVATE_FILES_SOURCE}
     src/shell_integration.cpp
     ${SHELL_INTEGRATION_INC}
     src/prompt_editing.cpp
@@ -331,6 +490,13 @@ target_link_libraries(prompt_editing_e2e PRIVATE
     SDL3_image::SDL3_image
     ZLIB::ZLIB
 )
+if(WIN32)
+    sink_copy_runtime_dlls(prompt_editing_e2e)  # the bundled ConPTY
+    add_test(NAME prompt_editing_gitbash COMMAND prompt_editing_e2e --shell bash)
+    add_test(NAME prompt_editing_powershell COMMAND prompt_editing_e2e --shell powershell)
+    set_tests_properties(prompt_editing_gitbash prompt_editing_powershell
+                         PROPERTIES LABELS integration TIMEOUT 900)
+else()
 add_test(NAME prompt_editing_zsh COMMAND prompt_editing_e2e --shell zsh)
 # bash 5 from Homebrew; the binary reports a skip and passes when it is absent
 # (macOS's own bash 3.2 cannot report its cursor to the test).
@@ -344,10 +510,12 @@ add_test(NAME prompt_editing_bash_integration COMMAND prompt_editing_e2e --shell
 set_tests_properties(prompt_editing_zsh prompt_editing_bash
                      prompt_editing_zsh_integration prompt_editing_bash_integration
                      PROPERTIES LABELS integration TIMEOUT 900)
+endif()
 
 # Frees panes mid-flood to prove ~Pane stops the pty reader before anything it
 # uses is destroyed (docs/threading-plan.md, phase 2). Meaningful under
 # -DSINK_TSAN=ON or AddressSanitizer; without them it only finds crashes.
+if(SINK_HAVE_FFMPEG)
 add_executable(pane_lifetime_test
     tests/test_pane_lifetime.cpp
     src/sync_output.cpp
@@ -373,6 +541,9 @@ target_link_libraries(pane_lifetime_test PRIVATE
 # Several panes parsing at once on their reader threads while the test thread
 # acts as the main thread (docs/threading-plan.md, phase 5). For
 # -DSINK_TSAN=ON: finds state shared between panes without a lock.
+# Replays bytes through /bin/sh and cat in raw mode: POSIX only. ConPTY on
+# Windows 10 re-renders output, so an exact replay is not possible there.
+if(NOT WIN32)
 add_executable(concurrent_parse_test
     tests/test_concurrent_parse.cpp
     src/sync_output.cpp
@@ -398,10 +569,12 @@ target_link_libraries(concurrent_parse_test PRIVATE
 add_test(NAME concurrent_parse COMMAND concurrent_parse_test
          ${CMAKE_SOURCE_DIR}/bench/workloads ${CMAKE_SOURCE_DIR}/tests/fuzz/seeds 10)
 set_tests_properties(concurrent_parse PROPERTIES LABELS integration TIMEOUT 900)
+endif() # NOT WIN32
 
 add_test(NAME pane_lifetime COMMAND pane_lifetime_test)
 add_test(NAME pane_lifetime_threaded COMMAND pane_lifetime_test --threaded)
 set_tests_properties(pane_lifetime pane_lifetime_threaded PROPERTIES LABELS integration TIMEOUT 900)
+endif() # SINK_HAVE_FFMPEG
 
 # tmux compatibility proof. Drives a real tmux in a PTY, replays what it writes
 # through sink's parser, and compares against tmux's own view. Registered only
@@ -501,6 +674,7 @@ target_link_libraries(tmux_replay PRIVATE
 )
 
 # End-to-end throughput through a real pty and the app's parse path.
+if(SINK_HAVE_FFMPEG)
 add_executable(pty_bench
     bench/pty_bench.cpp
     src/sync_output.cpp
@@ -536,7 +710,10 @@ add_executable(render_bench
     src/crt_shader.cpp
     src/background_shader.cpp
     src/shader_background.cpp
+    src/gpu_shader.cpp
     src/video_engine.cpp
+    src/hlg_video.cpp
+    src/video_d3d12.cpp
 )
 target_include_directories(render_bench PRIVATE src)
 target_link_libraries(render_bench PRIVATE
@@ -552,4 +729,56 @@ target_link_libraries(render_bench PRIVATE
 )
 if(APPLE)
     target_link_libraries(render_bench PRIVATE "-framework Cocoa" "-framework CoreText" "-framework ImageIO")
+endif()
+endif() # SINK_HAVE_FFMPEG
+
+# Windows: put the vendored DLLs next to every executable, so each runs (and
+# ctest passes) straight from the build directory.
+foreach(target sink sink_tests prompt_editing_e2e pane_lifetime_test concurrent_parse_test
+               config_tests toml_edit_tests keybindings_tests user_shader_tests config_store_tests
+               sink_bench tmux_replay pty_bench render_bench)
+    if(TARGET ${target})
+        sink_copy_runtime_dlls(${target})
+    endif()
+endforeach()
+
+# ConPTY end to end with each Windows shell (PowerShell, cmd, Git Bash, WSL;
+# the missing ones are skipped). Windows only; "integration" as it starts
+# real shells.
+if(WIN32)
+    add_executable(pty_windows_test
+        tests/test_pty_windows.cpp
+        ${SINK_PTY_SOURCE}
+        ${SINK_PRIVATE_FILES_SOURCE}
+        src/shell_integration.cpp
+        ${SHELL_INTEGRATION_INC}
+    )
+    target_include_directories(pty_windows_test PRIVATE src ${CMAKE_BINARY_DIR}/generated)
+    sink_copy_runtime_dlls(pty_windows_test)  # the bundled ConPTY
+    add_test(NAME pty_windows COMMAND pty_windows_test)
+    set_tests_properties(pty_windows PROPERTIES LABELS integration TIMEOUT 300)
+endif()
+
+# Printing on Windows (print_win.cpp), into a PDF through Microsoft Print to
+# PDF, with no dialog. "integration": it goes through the print spooler.
+if(WIN32)
+    add_executable(print_windows_test tests/test_print_windows.cpp src/print_win.cpp)
+    target_include_directories(print_windows_test PRIVATE src)
+    add_test(NAME print_windows COMMAND print_windows_test)
+    set_tests_properties(print_windows PROPERTIES LABELS integration TIMEOUT 120)
+endif()
+
+# Windows: sink.exe is a GUI program, so starting it from Explorer or the
+# Start menu doesn't open a console beside it (its command-line options
+# attach to the console they're run from: see main.cpp). sinkview.exe is the
+# console program shells in sink run to show pictures, and the sinkdemo and
+# sinksing stubs (src/sinkview_main.cpp).
+if(WIN32 AND TARGET sink)
+    set_target_properties(sink PROPERTIES WIN32_EXECUTABLE ON)
+    add_executable(sinkview src/sinkview_main.cpp src/sinkview.cpp src/picture.cpp)
+    target_include_directories(sinkview PRIVATE src)
+    # zlib linked in: the stub copies run away from sink.exe's DLLs.
+    target_include_directories(sinkview SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/zlib/include")
+    target_link_libraries(sinkview PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/zlib/lib/zlibstatic.lib")
+    add_dependencies(sink sinkview)  # copied beside sink.exe, which installs it
 endif()

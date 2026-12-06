@@ -8,6 +8,9 @@
 #include <atomic>
 #include <vector>
 
+#include "hlg_video.hpp"
+#include "video_d3d12.hpp"
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -35,6 +38,8 @@ public:
 
     SDL_Texture* get_texture() const { return texture_; }
     bool is_hdr() const { return is_hdr_; }
+    // For an HLG video, what draws the texture (see hlg_video.hpp); else null.
+    HlgVideo* hlg() { return hlg_active_ ? &hlg_ : nullptr; }
     bool has_rendered_first_frame() const { return first_frame_rendered_; }
 
     int get_width() const { return width_; }
@@ -62,6 +67,11 @@ private:
     // a range meant for 1024 and banding the result.
     bool use_p010_ = false;
 
+    // HLG needs sink's own decoding: SDL decodes all P010 as PQ.
+    bool is_hlg_ = false;
+    HlgVideo hlg_;
+    bool hlg_active_ = false;
+
     // Asynchronous decoding thread
     std::thread decode_thread_;
     std::atomic<bool> running_{false};
@@ -71,7 +81,16 @@ private:
     // Thread-safe decoded frame queue
     std::mutex queue_mutex_;
     std::queue<AVFrame*> frame_queue_;
-    const size_t max_queue_size_ = 10;
+    size_t max_queue_size_ = 10;
+
+    // Windows: decoded frames stay on the GPU and are copied into the
+    // texture there (video_d3d12.hpp), and 8-bit video is NV12, two planes
+    // as the decoder has them, rather than IYUV.
+#if defined(_WIN32)
+    VideoD3D12 d3d12_;
+#endif
+    bool gpu_frames_ = false;
+    bool use_nv12_ = false;
 
     // Presentation clocks
     double playback_clock_ = 0.0;

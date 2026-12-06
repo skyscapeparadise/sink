@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- sink.exe's application manifest, merged by the linker with the one it
+     writes itself (asInvoker).
+
+     supportedOS: says sink is written for Windows 10 and 11. Without it,
+     Windows treats sink as a Windows 8 program and reports version 6.2 to
+     version checks, WinSparkle's included, which then turned down every
+     update that needs Windows 10.
+
+     Common Controls 6: the current look for the system dialogs sink opens
+     (printing, WinSparkle's window, message boxes) rather than the Windows
+     2000 one. -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 10 and Windows 11 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0"
+                        processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+</assembly>

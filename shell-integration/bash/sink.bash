@@ -44,9 +44,18 @@ builtin unset SINK_BASH_INTEGRATION _sink_loader _sink_i
 _sink_mark_a='\[\e]133;A\a\]'
 _sink_mark_b='\[\e]133;B\a\]'
 
-# file://host/path, with the path percent-encoded byte by byte.
+# file://host/path, with the path percent-encoded byte by byte. Inside WSL,
+# sink runs on Windows, so the path is one Windows can open: /mnt/c/... is
+# C:/..., and the distro's own files are \\wsl.localhost\<distro>\...
 _sink_report_cwd() {
-    local LC_ALL=C path="$PWD" encoded='' c i
+    local LC_ALL=C path="$PWD" host="$HOSTNAME" encoded='' c i
+    if [[ -n ${WSL_DISTRO_NAME-} ]]; then
+        if [[ $path == /mnt/[a-zA-Z] || $path == /mnt/[a-zA-Z]/* ]]; then
+            c=${path:6}; host='' path="/${path:5:1}:${c:-/}"
+        else
+            host='wsl.localhost' path="/$WSL_DISTRO_NAME$path"
+        fi
+    fi
     for (( i = 0; i < ${#path}; i++ )); do
         c=${path:i:1}
         case $c in
@@ -54,7 +63,7 @@ _sink_report_cwd() {
             *) builtin printf -v c '%%%02X' "'$c"; encoded+=$c ;;
         esac
     done
-    builtin printf '\e]7;file://%s%s\a' "$HOSTNAME" "$encoded"
+    builtin printf '\e]7;file://%s%s\a' "$host" "$encoded"
 }
 
 # Last among the prompt commands from the second prompt on (it was appended
@@ -72,6 +81,36 @@ _sink_prompt_command() {
 # PS0 is printed once a command has been read, just before it runs.
 if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
     PS0="${PS0-}"'\e]133;C\a'
+fi
+
+# Inside WSL, Linux runs Windows programs only by their full names, so sink's
+# commands are sinkview.exe and so on; these give them their own. A picture's
+# Linux path goes to sinkview as the Windows path it can open. Its output goes
+# through cat: written to the console from Windows, the picture's escape
+# sequence came out as text. That leaves sinkview no console to ask the cell
+# size of, so it's asked here (CSI 16 t) and passed on in SINK_VIEW_CELL.
+if [[ -n ${WSL_DISTRO_NAME-} ]] && builtin command -v sinkview.exe >/dev/null 2>&1; then
+    sinkview() {
+        local a cell= reply= old s
+        local -a args
+        args=()
+        for a in "$@"; do
+            if [[ -e $a ]]; then args+=("$(wslpath -w "$a")"); else args+=("$a"); fi
+        done
+        if old=$(stty -g </dev/tty 2>/dev/null); then
+            stty raw -echo min 0 time 3 </dev/tty
+            printf '\033[16t' >/dev/tty
+            reply=$(dd bs=64 count=1 </dev/tty 2>/dev/null)
+            stty "$old" </dev/tty
+            if [[ $reply == *'[6;'*t* ]]; then
+                s=${reply#*\[6;}; s=${s%%t*}
+                cell="${s#*;},${s%%;*}"
+            fi
+        fi
+        SINK_VIEW_CELL=$cell WSLENV="${WSLENV:+$WSLENV:}SINK_VIEW_CELL" sinkview.exe "${args[@]}" | cat
+    }
+    sinkdemo() { sinkdemo.exe "$@"; }
+    sinksing() { sinksing.exe "$@"; }
 fi
 
 # This first prompt: the appended command only runs from the next one.

@@ -23,26 +23,36 @@
 #include "prompt_editing.hpp"
 #include "shell_integration.hpp"
 #include "terminal_grid.hpp"
+#include "test_compat.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
 #include <functional>
 #include <optional>
-#include <poll.h>
 #include <random>
-#include <signal.h>
 #include <string>
+#include <thread>
+#include <vector>
+#if defined(_WIN32)
+// On Windows the shell runs through PTYBridge -- ConPTY, as in the app --
+// and the shells are Git Bash (the same bash scenarios) and PowerShell (the
+// single-line ones; see main).
+#include "pty_bridge.hpp"
+#include <windows.h>
+#include <filesystem>
+#else
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <thread>
 #include <unistd.h>
 #include <util.h>
-#include <vector>
+#endif
 
 namespace {
 
@@ -110,10 +120,81 @@ int g_sync_timeouts = 0;
 // ---------------------------------------------------------------------------
 // A shell in a PTY, rendered by sink's parser into a grid.
 
+// bash's part of the test: a bare prompt, and the report key.
+std::string bash_rc() {
+    return "PS1='ps1> '\n"
+           // Never save history: in plain mode HOME is the real one.
+           "unset HISTFILE\n"
+           "bind 'set bell-style none'\n"
+           "_sink_n=0\n"
+           // No mv: bash has no builtin for it, and a fork per report
+           // occasionally makes job control print a setpgid warning into
+           // the line under load. One small write instead, ended with a
+           // marker so a read that catches it half-done is ignored.
+           "_sink_report() { ((_sink_n++)); printf '%s\\n%s\\n%s\\n\\x1fEND' \"$_sink_n\" "
+           "\"$READLINE_POINT\" \"$READLINE_LINE\" > \"$SINK_REPORT\"; }\n"
+           "bind -x '\"\\e[24~\": _sink_report'\n";
+}
+
+#if defined(_WIN32)
+// PowerShell's: the same prompt, and the report key (F12, which ConPTY turns
+// \e[24~ into) through PSReadLine. Its cursor counts UTF-16 units; the report
+// counts characters, as bash and zsh do, so a surrogate pair is one.
+//
+// Set up as sink's PowerShell integration sets it up, since that's how sink
+// starts PowerShell: the prompt marked with OSC 133 (without the marks,
+// PSReadLine's redraws from the start of the row lose sink the start of the
+// line), and UTF-8 output, without which 5.1 draws typed CJK as ?.
+std::string powershell_rc() {
+    return "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+           "function prompt { \"$([char]27)]133;A$([char]7)ps1> $([char]27)]133;B$([char]7)\" }\n"
+           "Set-PSReadLineOption -BellStyle None -HistorySaveStyle SaveNothing\n"
+           "$global:_sink_n = 0\n"
+           "Set-PSReadLineKeyHandler -Key F12 -ScriptBlock {\n"
+           "  $line = $null; $cursor = 0\n"
+           "  [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)\n"
+           "  $global:_sink_n++\n"
+           "  $chars = ($line.Substring(0, $cursor) -replace '[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]', 'x').Length\n"
+           "  [System.IO.File]::WriteAllText($env:SINK_REPORT, \"$global:_sink_n`n$chars`n$line`n$([char]0x1f)END\")\n"
+           "}\n";
+}
+#endif
+
 class Session {
 public:
     Session(const std::string& shell, int cols, int rows, const std::string& extra_rc = "")
-        : cols_(cols), rows_(rows) {
+        : cols_(cols), rows_(rows), utf16_steps_(shell == "powershell") {
+#if defined(_WIN32)
+        // A scratch folder, as mkdtemp makes one below.
+        std::random_device rd;
+        dir_ = (std::filesystem::temp_directory_path() / ("sink_pe_" + std::to_string(rd()))).generic_string();
+        std::filesystem::create_directories(dir_);
+        report_path_ = dir_ + "/report";
+        grid_.resize(cols, rows);
+        PTYBridge::ShellSettings settings;
+        settings.login = false;
+        settings.env = { { "SINK_REPORT", report_path_ } };
+        if (shell == "powershell") {
+            write_file(dir_ + "/rc.ps1", powershell_rc() + extra_rc);
+            std::string rc_path = dir_ + "/rc.ps1";
+            std::replace(rc_path.begin(), rc_path.end(), '/', '\\');
+            settings.command = "powershell";
+            settings.args = { "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-Command",
+                              ". '" + rc_path + "'" };
+            report_marker_ = true;
+        } else {
+            write_file(dir_ + "/bashrc", bash_rc() + extra_rc);
+            settings.command = "C:\\Program Files\\Git\\bin\\bash.exe";
+            settings.args = { "--noprofile", "--rcfile", dir_ + "/bashrc", "-i" };
+            bash_ = true;
+            report_marker_ = true;
+        }
+        PTYBridge::set_shell_integration_enabled(false);
+        PTYBridge::set_shell_settings(settings);
+        if (!pty_.spawn(cols, rows)) std::printf("  couldn't start %s\n", shell.c_str());
+        settle(800, 3000);
+        return;
+#else
         char tmpl[] = "/tmp/sink_pe_XXXXXX";
         dir_ = mkdtemp(tmpl);
         report_path_ = dir_ + "/report";
@@ -172,21 +253,11 @@ public:
                     ? "printf 'bashrc[login=%s,posix=%s] ' \"$(shopt -q login_shell && echo yes || echo no)\" "
                       "\"$(shopt -qo posix && echo on || echo off)\" >> ~/startup.log\n"
                     : "") +
-                "PS1='ps1> '\n"
-                // Never save history: in plain mode HOME is the real one.
-                "unset HISTFILE\n"
-                "bind 'set bell-style none'\n"
-                "_sink_n=0\n"
-                // No mv: bash has no builtin for it, and a fork per report
-                // occasionally makes job control print a setpgid warning into
-                // the line under load. One small write instead, ended with a
-                // marker so a read that catches it half-done is ignored.
-                "_sink_report() { ((_sink_n++)); printf '%s\\n%s\\n%s\\n\\x1fEND' \"$_sink_n\" "
-                "\"$READLINE_POINT\" \"$READLINE_LINE\" > \"$SINK_REPORT\"; }\n"
-                "bind -x '\"\\e[24~\": _sink_report'\n" + extra_rc);
+                bash_rc() + extra_rc);
             argv = g_integration ? launch.argv
                  : std::vector<std::string>{ "/opt/homebrew/bin/bash", "--noprofile", "--rcfile", dir_ + "/bashrc", "-i" };
             bash_ = true;
+            report_marker_ = true;
         }
 
         struct winsize ws{};
@@ -216,9 +287,15 @@ public:
         }
         fcntl(fd_, F_SETFL, fcntl(fd_, F_GETFL) | O_NONBLOCK);
         settle(800, 3000);
+#endif
     }
 
     ~Session() {
+#if defined(_WIN32)
+        pty_.shutdown();
+        std::error_code ec;
+        std::filesystem::remove_all(dir_, ec);
+#else
         if (pid_ > 0) {
             kill(pid_, SIGKILL);
             waitpid(pid_, nullptr, 0);
@@ -226,6 +303,7 @@ public:
         if (fd_ >= 0) close(fd_);
         std::string cmd = "rm -rf '" + dir_ + "'";
         (void)std::system(cmd.c_str());
+#endif
     }
 
     TerminalGrid& grid() { return grid_; }
@@ -311,10 +389,14 @@ public:
     // A window resize, as the app handles it: the grid reflows, then the PTY
     // is told, and the shell redraws for the new width.
     void tell_pty_size(int cols, int rows) {
+#if defined(_WIN32)
+        pty_.resize_pty(cols, rows);
+#else
         struct winsize ws{};
         ws.ws_col = static_cast<unsigned short>(cols);
         ws.ws_row = static_cast<unsigned short>(rows);
         ioctl(fd_, TIOCSWINSZ, &ws);
+#endif
     }
 
     void resize(int cols, int rows) {
@@ -402,7 +484,7 @@ public:
 
     // A click and release on the same cell, as main.cpp handles it.
     std::string click(int row, int col) {
-        std::string payload = prompt_edit::click_payload(grid_, row, col);
+        std::string payload = prompt_edit::click_payload(grid_, row, col, utf16_steps_);
         if (!payload.empty()) {
             write_all(payload);
             grid_.note_user_edit();
@@ -452,9 +534,9 @@ public:
                 // bash's report ends with a marker; without it the file was
                 // read mid-write.
                 const std::string end_marker = "\n\x1f" "END";
-                bool complete = !bash_ || (text.size() >= end_marker.size() &&
+                bool complete = !report_marker_ || (text.size() >= end_marker.size() &&
                     text.compare(text.size() - end_marker.size(), end_marker.size(), end_marker) == 0);
-                if (bash_ && complete) text.resize(text.size() - end_marker.size());
+                if (report_marker_ && complete) text.resize(text.size() - end_marker.size());
                 if (b != std::string::npos && complete) {
                     int seq = std::atoi(text.substr(0, a).c_str());
                     if (seq > before) {
@@ -563,9 +645,27 @@ private:
     // Reads whatever is available; true if anything arrived. Mirrors the
     // app's per-chunk handling: parse, answer queries, latch the boundary.
     bool pump(int wait_ms) {
+        bool any = false;
+#if defined(_WIN32)
+        // PTYBridge's reader thread gathers the output; collect what's there,
+        // waiting up to wait_ms for the first of it.
+        std::vector<char> chunk;
+        const auto until = Clock::now() + std::chrono::milliseconds(wait_ms);
+        while (true) {
+            pty_.read_pending(chunk);
+            if (!chunk.empty()) {
+                if (capture_) captured_.append(chunk.data(), chunk.size());
+                if (collecting_) since_report_.append(chunk.data(), chunk.size());
+                any = true;
+                parser_.parse(grid_, chunk.data(), chunk.size());
+                continue;  // and whatever came in meanwhile
+            }
+            if (any || Clock::now() >= until) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+#else
         struct pollfd p{ fd_, POLLIN, 0 };
         if (poll(&p, 1, wait_ms) <= 0) return false;
-        bool any = false;
         char buf[65536];
         while (true) {
             ssize_t n = ::read(fd_, buf, sizeof(buf));
@@ -575,6 +675,7 @@ private:
             any = true;
             parser_.parse(grid_, buf, static_cast<size_t>(n));
         }
+#endif
         if (any) {
             if (grid_.has_pending_reply()) write_all(grid_.take_pending_reply());
             grid_.note_output_idle();
@@ -583,6 +684,9 @@ private:
     }
 
     void write_all(const std::string& s) {
+#if defined(_WIN32)
+        pty_.write_to_pty(s.data(), s.size());
+#else
         size_t off = 0;
         while (off < s.size()) {
             ssize_t n = ::write(fd_, s.data() + off, s.size() - off);
@@ -592,14 +696,15 @@ private:
             }
             off += static_cast<size_t>(n);
         }
+#endif
     }
 
     static void write_file(const std::string& path, const std::string& text) {
-        FILE* f = std::fopen(path.c_str(), "w");
+        FILE* f = std::fopen(path.c_str(), "wb");  // binary: no CRLF for the shells
         if (f) { std::fputs(text.c_str(), f); std::fclose(f); }
     }
     static bool read_file(const std::string& path, std::string& out) {
-        FILE* f = std::fopen(path.c_str(), "r");
+        FILE* f = std::fopen(path.c_str(), "rb");
         if (!f) return false;
         char buf[8192];
         out.clear();
@@ -614,12 +719,18 @@ private:
     bool collecting_ = false;
     std::string since_report_;  // everything the shell sent since the last report key
     int cols_, rows_;
+#if defined(_WIN32)
+    PTYBridge pty_;
+#else
     int fd_ = -1;
     pid_t pid_ = -1;
+#endif
     bool bash_ = false;
+    bool report_marker_ = false;  // the report file ends with END
     int seq_ = 0;
     std::string dir_, report_path_;
     TerminalGrid grid_;
+    bool utf16_steps_ = false;  // PSReadLine: see prompt_edit::click_payload
     ANSIParser parser_;
 };
 
@@ -1172,7 +1283,11 @@ std::vector<Named> scenarios() {
 } // namespace
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    std::string only, shell = "bash";  // Git Bash; or --shell powershell
+#else
     std::string only, shell = "zsh";
+#endif
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--verbose") g_verbose = true;
@@ -1186,18 +1301,45 @@ int main(int argc, char** argv) {
                              "SINK_BASH_INTEGRATION", "SINK_SHELL_INTEGRATION_DIR" }) {
         unsetenv(var);
     }
+#if defined(_WIN32)
+    if (g_integration) {
+        // What it checks is macOS's startup files; Windows' integration is
+        // checked shell by shell in pty_windows_test.
+        std::printf("--integration is for macOS; skipping\n");
+        return 0;
+    }
+    if (shell == "bash" && GetFileAttributesA("C:\\Program Files\\Git\\bin\\bash.exe") == INVALID_FILE_ATTRIBUTES) {
+        std::printf("Git Bash not found; skipping\n");
+        return 0;
+    }
+#else
     if (shell == "bash" && access("/opt/homebrew/bin/bash", X_OK) != 0) {
         std::printf("bash 4+ not found at /opt/homebrew/bin/bash; skipping\n");
         return 0;
     }
+#endif
 
     std::printf("prompt editing, %s%s\n", shell.c_str(), g_integration ? ", with shell integration" : "");
     std::vector<Named> all = scenarios();
     if (g_integration) {
         for (Named& n : integration_scenarios()) all.push_back(n);
     }
+    // PowerShell runs the scenarios that are single-line editing; the rest
+    // are written in bash and zsh (for loops, printf, continuation prompts).
+    // Not "ctrl-d deleting mid-line" (PSReadLine's Windows keys don't delete
+    // with Ctrl+D) or the resizes (PSReadLine 2.0, 5.1's, doesn't redraw the
+    // line for a new width).
+    static const char* kPowerShell[] = {
+        "short line", "soft-wrapped line", "wrapped, edited back to one row", "wide characters",  // (see below)
+        "after clear screen", "click, type, click again", "delete selection, one row",
+    };
     for (const Named& sc : all) {
         if (!only.empty() && only != sc.name) continue;
+        if (shell == "powershell" &&
+            std::none_of(std::begin(kPowerShell), std::end(kPowerShell),
+                         [&](const char* n) { return sc.name == std::string(n); })) {
+            continue;
+        }
         // A fresh shell per scenario, so one can't leave state for the next.
         Session s(shell, 40, 16, sc.rc ? sc.rc(shell == "bash") : std::string());
         sc.run(s);
@@ -1206,6 +1348,7 @@ int main(int argc, char** argv) {
     // macOS's own bash is 3.2, too old to report its cursor (READLINE_POINT),
     // so it can't be swept -- but it is what $SHELL=/bin/bash users get, so
     // its startup has to come out right too.
+#if !defined(_WIN32)
     if (g_integration && shell == "bash" && (only.empty() || only == "bash 3.2") && access("/bin/bash", X_OK) == 0) {
         Session s("bash32", 40, 16);
         std::string want = "bash_profile bashrc[login=yes,posix=off] ";
@@ -1215,6 +1358,7 @@ int main(int argc, char** argv) {
         verdict("bash 3.2: the shell reports where the command line starts",
                 s.grid().input_anchor().exact, "no OSC 133;B seen");
     }
+#endif
 
     // The same clicks with the shell in application cursor-key mode, which
     // oh-my-zsh and others switch on while the line editor is active. The
