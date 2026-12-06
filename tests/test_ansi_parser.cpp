@@ -494,6 +494,13 @@ static void test_all_text() {
     const std::string all = g.get_all_text();
     CHECK(all.find('\0') == std::string::npos);
     CHECK(all.rfind("hello\nx\xe4\xbd\xa0y\nthird", 0) == 0);
+
+    // The empty rows under the text aren't part of it: a short screen in a
+    // tall window printed blank pages after the text.
+    TerminalGrid tall; tall.resize(20, 200);
+    ANSIParser tp;
+    feed(tp, tall, "prompt %");
+    CHECK(tall.get_all_text() == "prompt %");
 }
 
 static void test_cup_and_relative_motion() {

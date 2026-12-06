@@ -2805,6 +2805,10 @@ std::string TerminalGrid::get_all_text() const {
             }
         }
     }
+    // The rows below the last thing on screen are empty but still rows, and
+    // a fresh window has more of them than a page holds: printing a lone
+    // prompt came out as two pages, the second blank. Ends at the text.
+    while (!text.empty() && text.back() == '\n') text.pop_back();
     return text;
 }
 
