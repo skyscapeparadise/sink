@@ -65,7 +65,11 @@ if [ ! -d "sink.icon" ]; then
     exit 1
 fi
 ICON_WORK="$(mktemp -d)"
-if ! xcrun actool sink.icon --compile "${RESOURCES_DIR}" \
+# Absolute paths: actool hands the job to a helper process that can outlive
+# it, and that helper resolved relative ones against the folder of an earlier
+# run -- packaging two checkouts back to back wrote the second one's icon into
+# the first one's sink.app.
+if ! xcrun actool "${PWD}/sink.icon" --compile "${PWD}/${RESOURCES_DIR}" \
         --output-format human-readable-text --errors --warnings \
         --output-partial-info-plist "${ICON_WORK}/icon.plist" \
         --app-icon sink --include-all-app-icons \
