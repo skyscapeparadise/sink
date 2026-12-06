@@ -141,9 +141,14 @@ static kitty_keyboard::Key kitty_key(const AppState* state, const SDL_KeyboardEv
 
 // Scrolls a pane while a drag-selection is held past its top or bottom edge,
 // and keeps the selection's end on the row now at that edge.
+static void mouse_state_pts(float* x, float* y);
+
 static void drag_select_autoscroll(AppState* state, TerminalWindow* tw, Pane* pane, float dt) {
+    // In points, as the pane's rect is: SDL's own position is in pixels on
+    // Windows, which puts the edges and the column off by the display scale.
     float mx = 0.0f, my = 0.0f;
-    const SDL_MouseButtonFlags buttons = SDL_GetMouseState(&mx, &my);
+    const SDL_MouseButtonFlags buttons = SDL_GetMouseState(nullptr, nullptr);
+    mouse_state_pts(&mx, &my);
     bool held = (buttons & SDL_BUTTON_LMASK) && SDL_GetMouseFocus() == tw->window;
     auto g = pane->lock();
     if (!held || !g->is_selecting()) {
