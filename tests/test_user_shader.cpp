@@ -41,13 +41,16 @@ static void test_shadertoy_shader_compiles() {
     CHECK(contains(msl, "[[buffer(0)]]") && contains(msl, "[[texture(0)]]"));
     CHECK(contains(msl, "user(locn1)"));
 
+#if defined(_WIN32)
     // Direct3D: registers in the spaces SDL's Direct3D 12 backend binds,
     // and both inputs read and named as SDL's vertex shader names its outputs.
+    // (Only Windows builds SPIRV-Cross with HLSL.)
     const std::string hlsl = user_shader::spirv_to_hlsl(r.spirv, &error);
     if (hlsl.empty()) std::printf("  %s\n", error.c_str());
     CHECK(contains(hlsl, "register(b0, space3)"));
     CHECK(contains(hlsl, "register(t0, space2)") && contains(hlsl, "register(s0, space2)"));
     CHECK(contains(hlsl, "sink_vertex_color : TEXCOORD0") && contains(hlsl, "sink_vertex_uv : TEXCOORD1"));
+#endif
 }
 
 // Errors name the file and the line as it is in the file.
@@ -87,8 +90,10 @@ static void test_unset_variables_start_at_zero() {
     std::string error;
     const std::string msl = user_shader::spirv_to_msl(r.spirv, &error);
     CHECK(contains(msl, "float i = {};") && contains(msl, "float z = {};"));
+#if defined(_WIN32)
     const std::string hlsl = user_shader::spirv_to_hlsl(r.spirv, &error);
     CHECK(contains(hlsl, "float i = 0") && contains(hlsl, "float z = 0"));
+#endif
 }
 
 int main() {

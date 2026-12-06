@@ -51,7 +51,9 @@ bool glsl_to_spirv(const std::string& glsl, const std::string& name, std::vector
 // Metal: the fragment function is "main0". HLSL: shader model 6.0, "main".
 // Both empty, with `error` set, when SPIRV-Cross can't translate it.
 std::string spirv_to_msl(const std::vector<uint32_t>& spirv, std::string* error);
+#if defined(_WIN32)
 std::string spirv_to_hlsl(const std::vector<uint32_t>& spirv, std::string* error);
+#endif
 
 // The uniform block compile() gives the shader, as C++ lays it out. Its
 // std140 layout is fixed by the order below; static_asserts in the .cpp

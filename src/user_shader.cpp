@@ -8,7 +8,11 @@
 #include <glslang/Public/ResourceLimits.h>
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/SPIRV/GlslangToSpv.h>
+#if defined(_WIN32)
+// Only Windows builds SPIRV-Cross with its HLSL backend (Direct3D 12 wants
+// DXIL, made from HLSL); the Mac's build leaves it out.
 #include <spirv_hlsl.hpp>
+#endif
 #include <spirv_msl.hpp>
 
 namespace user_shader {
@@ -206,6 +210,7 @@ std::string spirv_to_msl(const std::vector<uint32_t>& spirv, std::string* error)
     }
 }
 
+#if defined(_WIN32)
 std::string spirv_to_hlsl(const std::vector<uint32_t>& spirv, std::string* error) {
     try {
         spirv_cross::CompilerHLSL hlsl(spirv);
@@ -229,5 +234,6 @@ std::string spirv_to_hlsl(const std::vector<uint32_t>& spirv, std::string* error
         return {};
     }
 }
+#endif
 
 } // namespace user_shader
