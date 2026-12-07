@@ -3408,7 +3408,11 @@ static void render_title_bar(AppState* state, TerminalWindow* tw) {
     const float font_px = 12.0f * s;
     if (tw->title_font_renderer != tw->renderer || tw->title_font_px != font_px) {
         tw->title_font.cleanup();
-        if (!tw->title_font.load_font(tw->renderer, get_bundle_resource_path("MonaSans-VariableFont.ttf"), font_px)) {
+        // Regular (Mona Sans's third named style, 400): the font opens at its
+        // first, ExtraLight, which is faint over the moving backgrounds;
+        // Settings' Medium is heavier than a title bar wants.
+        if (!tw->title_font.load_font(tw->renderer, get_bundle_resource_path("MonaSans-VariableFont.ttf"), font_px,
+                                      false, 3)) {
             tw->title_font.load_font(tw->renderer, resolve_default_font_path(), font_px);
         }
         tw->title_font_renderer = tw->renderer;
