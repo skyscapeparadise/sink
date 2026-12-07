@@ -683,9 +683,11 @@ void SettingsUI::init_layout() {
     shift_ = has_kind_row() ? 0.0f : -kKindRowH;
 
     theme_list_.x = 24.0f;
-    theme_list_.y = Y(356.0f);
+    // Upward, from the theme button's top: twelve themes at 22 points each
+    // run past the bottom of the window opening downward.
+    theme_list_.y = Y(324.0f);
     theme_list_.w = 250.0f;
-    theme_list_.upward = false;
+    theme_list_.upward = true;
     theme_list_.user_code = 17;  // theme picked
     background_list_.items = kBackgroundKinds;
     background_list_.x = 24.0f;
@@ -744,16 +746,17 @@ void SettingsUI::init_layout() {
     button(THEME_BTN, "theme: " + theme_list_.active, 24.0f, Y(326.0f), 250.0f);
     button(TEXT_SWATCH, "", 108.0f, Y(362.0f), 28.0f);
     button(TEXT_RESET, "use theme's color", 324.0f, Y(362.0f), 152.0f);
-    toggle(8, "crt effect", crt_effect_enabled_, 24.0f, Y(400.0f), 150.0f);
-    toggle(7, "title bar", vibrancy_enabled_, 184.0f, Y(400.0f), 150.0f);
+    // Beside the theme button, level with it, rather than a row of their own.
+    toggle(8, "crt effect", crt_effect_enabled_, 290.0f, Y(328.0f), 92.0f);
+    toggle(7, "title bar", vibrancy_enabled_, 392.0f, Y(328.0f), 84.0f);
 
-    button(3, "select font...", 24.0f, Y(470.0f), 125.0f);
-    toggle(9, "ligatures", ligatures_enabled_, 24.0f, Y(508.0f), 150.0f);
-    toggle(5, "typing animation", animated_typing_, 184.0f, Y(508.0f), 150.0f);
-    toggle(10, "hdr text", hdr_console_enabled_, 344.0f, Y(508.0f), 120.0f);
+    button(3, "select font...", 24.0f, Y(432.0f), 125.0f);
+    toggle(9, "ligatures", ligatures_enabled_, 24.0f, Y(470.0f), 150.0f);
+    toggle(5, "typing animation", animated_typing_, 184.0f, Y(470.0f), 150.0f);
+    toggle(10, "hdr text", hdr_console_enabled_, 344.0f, Y(470.0f), 120.0f);
 
-    toggle(11, "shell integration", shell_integration_enabled_, 24.0f, Y(578.0f), 150.0f);
-    toggle(6, "broadcast input", broadcasting_, 184.0f, Y(578.0f), 150.0f);
+    toggle(11, "shell integration", shell_integration_enabled_, 24.0f, Y(540.0f), 150.0f);
+    toggle(6, "broadcast input", broadcasting_, 184.0f, Y(540.0f), 150.0f);
 
     // 3. UI Sliders
     char exposure_buf[32];
@@ -1137,9 +1140,9 @@ void SettingsUI::render() {
         draw_text(title, 24.0f * scale, text_y(y + 4.0f, 20.0f, scale), colors_.text_secondary);
     };
     card(100.0f, 186.0f + shift_, "background");
-    card(Y(298.0f), 132.0f, "theme");
-    card(Y(442.0f), 96.0f, "text");
-    card(Y(550.0f), 62.0f, "all windows - not part of the preset");
+    card(Y(298.0f), 94.0f, "theme");
+    card(Y(404.0f), 96.0f, "text");
+    card(Y(512.0f), 62.0f, "all windows - not part of the preset");
 
     // 3. Draw Logos in Header Bar
     if (sink_logo_) {
@@ -1218,7 +1221,7 @@ void SettingsUI::render() {
     }
     float font_value_x = 159.0f * scale;
     font_disp = truncate_head(font_disp, value_right_edge - font_value_x);
-    draw_text(font_disp, font_value_x, text_y(Y(470.0f), 28.0f, scale), colors_.text_primary);
+    draw_text(font_disp, font_value_x, text_y(Y(432.0f), 28.0f, scale), colors_.text_primary);
 
     // 4. Draw Buttons (ghost buttons with thin outline borders)
     bool preset_locked = is_builtin(active_preset_);
@@ -1344,7 +1347,7 @@ void SettingsUI::render() {
             }
             shown += "...";
         }
-        draw_text(shown, 24.0f * scale, text_y(Y(616.0f), 22.0f, scale), SDL_FColor{1.0f, 0.55f, 0.45f, 1.0f});
+        draw_text(shown, 24.0f * scale, text_y(Y(578.0f), 22.0f, scale), SDL_FColor{1.0f, 0.55f, 0.45f, 1.0f});
     }
 
     // 5. Draw Sliders. Greyed out, with a note why, for backgrounds they
@@ -1657,7 +1660,7 @@ void SettingsUI::open_picker(int tag, const SDL_FColor& color, const SDL_FRect& 
     rgb_to_hsv(color.r, color.g, color.b, picker_.h, picker_.s, picker_.v);
     picker_.x = std::clamp(anchor.x, 16.0f, 484.0f - kPickerW);
     const float below = anchor.y + anchor.h + 4.0f;
-    picker_.y = below + kPickerH <= Y(634.0f) ? below : anchor.y - 4.0f - kPickerH;
+    picker_.y = below + kPickerH <= Y(596.0f) ? below : anchor.y - 4.0f - kPickerH;
 }
 
 void SettingsUI::close_picker() {
