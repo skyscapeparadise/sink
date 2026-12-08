@@ -15,7 +15,10 @@ foreach(f ${FILES})
     string(APPEND BODY "    { \"${f}\", R\"${DELIM}(${content})${DELIM}\" },\n")
 endforeach()
 string(APPEND BODY "};\n")
-file(WRITE "${OUT}.tmp" "${BODY}")
+# A temporary file of this run's own: should two builds ever run this at
+# once, neither writes over the other's.
+string(RANDOM LENGTH 8 run)
+file(WRITE "${OUT}.${run}.tmp" "${BODY}")
 # Only touch the header when it changes, so unchanged scripts don't rebuild.
-execute_process(COMMAND ${CMAKE_COMMAND} -E copy_if_different "${OUT}.tmp" "${OUT}")
-file(REMOVE "${OUT}.tmp")
+execute_process(COMMAND ${CMAKE_COMMAND} -E copy_if_different "${OUT}.${run}.tmp" "${OUT}")
+file(REMOVE "${OUT}.${run}.tmp")

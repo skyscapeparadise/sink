@@ -784,3 +784,20 @@ if(WIN32 AND TARGET sink)
     target_link_libraries(sinkview PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/zlib/lib/zlibstatic.lib")
     add_dependencies(sink sinkview)  # copied beside sink.exe, which installs it
 endif()
+
+# The embedded shell scripts are made once, by their own target, before any
+# target that compiles them. Otherwise the Visual Studio generator gives each
+# such project its own copy of the step, and a parallel build from scratch
+# ran them all at once, writing over each other's files.
+add_custom_target(shell_integration_scripts DEPENDS ${SHELL_INTEGRATION_INC})
+get_property(sink_all_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(t ${sink_all_targets})
+    get_target_property(type ${t} TYPE)
+    if(type STREQUAL "UTILITY")
+        continue()
+    endif()
+    get_target_property(srcs ${t} SOURCES)
+    if(srcs AND "${SHELL_INTEGRATION_INC}" IN_LIST srcs)
+        add_dependencies(${t} shell_integration_scripts)
+    endif()
+endforeach()
