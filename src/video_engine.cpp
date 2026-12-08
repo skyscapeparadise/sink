@@ -462,27 +462,36 @@ void VideoEngine::decode_loop() {
         }
 
         int ret = av_read_frame(format_ctx_, packet);
+        // At the end of the file the decoder still holds its last frame or
+        // few, which it gives up only once told the file has ended. Seeking
+        // straight back to the start threw them away, so every loop skipped
+        // its last frame (the pool video showed 95 of its 96).
+        bool draining = false;
         if (ret < 0) {
-            if (ret == AVERROR_EOF) {
-                // Loop: Seek back to frame 0
-                avformat_seek_file(format_ctx_, video_stream_index_, 0, 0, 0, AVSEEK_FLAG_ANY);
-                avcodec_flush_buffers(codec_ctx_);
-                eof_ = true;
+            if (ret != AVERROR_EOF) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 continue;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            continue;
+            draining = true;
         }
 
-        if (packet->stream_index == video_stream_index_) {
-            ret = avcodec_send_packet(codec_ctx_, packet);
-            if (ret < 0) {
+        if (draining || packet->stream_index == video_stream_index_) {
+            ret = avcodec_send_packet(codec_ctx_, draining ? nullptr : packet);
+            if (ret < 0 && !draining) {
                 av_packet_unref(packet);
                 continue;
             }
+            ret = 0;
 
             while (ret >= 0) {
                 ret = avcodec_receive_frame(codec_ctx_, frame);
+                if (draining && (ret == AVERROR_EOF || ret == AVERROR(EAGAIN))) {
+                    // Drained: loop, from frame 0.
+                    avformat_seek_file(format_ctx_, video_stream_index_, 0, 0, 0, AVSEEK_FLAG_ANY);
+                    avcodec_flush_buffers(codec_ctx_);
+                    eof_ = true;
+                    break;
+                }
                 if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
                     break;
                 } else if (ret < 0) {
