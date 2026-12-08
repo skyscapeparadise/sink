@@ -42,6 +42,13 @@ public:
     HlgVideo* hlg() { return hlg_active_ ? &hlg_ : nullptr; }
     bool has_rendered_first_frame() const { return first_frame_rendered_; }
 
+    // Frame capture (SINK_CAPTURE_DIR, see main.cpp): each update_frame()
+    // shows the next decoded frame, whatever the time, so every frame of the
+    // video is drawn exactly once, in order. step_pts() is the shown frame's
+    // time in seconds, or -1 if none came.
+    void set_step_frames(bool on) { step_frames_ = on; }
+    double step_pts() const { return step_pts_; }
+
     int get_width() const { return width_; }
     int get_height() const { return height_; }
 
@@ -95,6 +102,9 @@ private:
     // Presentation clocks
     double playback_clock_ = 0.0;
     double last_frame_pts_ = -1.0;
+
+    bool step_frames_ = false;
+    double step_pts_ = -1.0;
 
     void decode_loop();
     void clear_queue();

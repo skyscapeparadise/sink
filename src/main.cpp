@@ -71,6 +71,24 @@ static SDL_Semaphore* g_pty_wake = nullptr;
 // overrides it, for development. Each pane keeps the mode it started with
 // (Pane::reader_parses).
 static bool g_threaded_parse = true;
+
+// Frame capture, for making video of a sink window (development only, not a
+// setting). With SINK_CAPTURE_DIR set, sink runs as usual for three seconds,
+// so the font, the prompt and the dissolve have settled, then starts the
+// video background over and saves the first window's next frames, one per
+// video frame, as frame_000.bmp and on into that directory, then quits.
+// SINK_CAPTURE_FRAMES says how many (default 96, the pool video's length).
+// Each frame shows the next frame of the video whatever the clock says (see
+// VideoEngine::set_step_frames), so frame N of the capture is frame N of the
+// video and a capture as long as the video loops with it.
+struct FrameCapture {
+    std::string dir;
+    int frames = 96;
+    int written = 0;
+    Uint64 started = 0;
+    bool stepping = false;
+};
+static FrameCapture g_capture;
 // The shell the next new tab runs, when one was picked for it (the menu's
 // New Tab with Shell); empty for [shell]'s. Taken by create_terminal_window.
 static PTYBridge::ShellChoice g_next_shell;
@@ -2188,6 +2206,10 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     if (std::optional<int> code = run_command_line(argc, argv)) {
         std::cout.flush();
         std::exit(*code);
+    }
+    if (const char* dir = SDL_getenv("SINK_CAPTURE_DIR"); dir && *dir) {
+        g_capture.dir = dir;
+        if (const char* n = SDL_getenv("SINK_CAPTURE_FRAMES"); n && std::atoi(n) > 0) g_capture.frames = std::atoi(n);
     }
 
 #if defined(_WIN32)
@@ -4593,6 +4615,24 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             }
         }
 
+        const bool capturing = !g_capture.dir.empty() && tw == state->windows.front();
+        if (capturing && !g_capture.stepping) {
+            if (g_capture.started == 0) g_capture.started = current_tick;
+            if (current_tick - g_capture.started >= 3000 && tw->has_video &&
+                tw->fade_state == TerminalWindow::FADE_DONE) {
+                // From the video's first frame, one frame per frame drawn.
+                tw->video_engine.stop();
+                tw->video_engine.close_video();
+                if (!tw->video_engine.open_video(tw->renderer, tw->video_path)) {
+                    std::cerr << "capture: couldn't reopen " << tw->video_path << std::endl;
+                    return SDL_APP_FAILURE;
+                }
+                tw->video_engine.set_step_frames(true);
+                tw->video_engine.start();
+                g_capture.stepping = true;
+            }
+        }
+
         // The video, when that's the background.
         if (tw->has_video) {
             tw->video_engine.update_frame(tw->renderer, dt);
@@ -4688,6 +4728,32 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         // window's controls are there from the first frame.
         render_title_bar(state, tw);
 #endif
+
+        if (capturing && g_capture.stepping && g_capture.written < g_capture.frames) {
+            const double pts = tw->video_engine.step_pts();
+            SDL_Surface* shot = SDL_RenderReadPixels(tw->renderer, nullptr);
+            char name[32];
+            SDL_snprintf(name, sizeof(name), "frame_%03d.bmp", g_capture.written);
+            const std::string path = g_capture.dir + "/" + name;
+            if (!shot || !SDL_SaveBMP(shot, path.c_str())) {
+                std::cerr << "capture: couldn't save " << path << ": " << SDL_GetError() << std::endl;
+                SDL_DestroySurface(shot);
+                return SDL_APP_FAILURE;
+            }
+            std::cout << "capture: " << name << " " << shot->w << "x" << shot->h
+                      << " video " << pts << "s" << std::endl;
+            SDL_DestroySurface(shot);
+            if (++g_capture.written == g_capture.frames) {
+                // A quit event, not just SDL_APP_SUCCESS: the menu timer
+                // also runs this (trigger_menu_render_tick) and ignores
+                // what it returns.
+                SDL_Event quit{};
+                quit.type = SDL_EVENT_QUIT;
+                SDL_PushEvent(&quit);
+                SDL_RenderPresent(tw->renderer);
+                return SDL_APP_SUCCESS;
+            }
+        }
 
         // Every frame, even while a program has a synchronized update open:
         // its output is what's held (see kSyncBegin), so the text on screen

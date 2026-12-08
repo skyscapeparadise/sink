@@ -366,7 +366,21 @@ void VideoEngine::update_frame(SDL_Renderer* renderer, float dt) {
 
     AVFrame* frame_to_upload = nullptr;
 
-    {
+    if (step_frames_) {
+        // The next frame, waiting up to two seconds for the decoder.
+        step_pts_ = -1.0;
+        for (int waited = 0; !frame_to_upload && waited < 2000; ++waited) {
+            {
+                std::lock_guard<std::mutex> lock(queue_mutex_);
+                if (!frame_queue_.empty()) {
+                    frame_to_upload = frame_queue_.front();
+                    frame_queue_.pop();
+                }
+            }
+            if (!frame_to_upload) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (frame_to_upload) step_pts_ = frame_to_upload->pts * time_base_;
+    } else {
         std::lock_guard<std::mutex> lock(queue_mutex_);
         
         while (!frame_queue_.empty()) {
