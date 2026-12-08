@@ -1,0 +1,190 @@
+sink's change to SDL 3.4.18 (zlib license: this is an altered version).
+
+Surviving a removed Direct3D 12 device: the driver resetting the GPU
+(Windows does after a GPU hang, a driver update, another app's crash) or
+the GPU going away. Once a device is removed its fences read UINT64_MAX,
+but SDL took a fence as done only at exactly 1, so it never cleaned up a
+command buffer again; its waits returned early with submitLock held; and
+cleaning a command buffer stopped at the first thing to fail (resetting
+its allocator, which does on a removed device), before letting go of the
+textures, buffers and pipelines it used. Each holds the device. The
+removed device then lived on, D3D12CreateDevice handed it back, and no new
+GPU device could be made. Now a fence at or past 1 is done, nothing waits
+on a fence that's done, and a failed wait unlocks before returning.
+
+sink notices the removal itself and makes new renderers
+(recover_from_gpu_reset in main.cpp).
+
+Applied by vendor/build_sdl3.sh and vendor/build_windows_deps.sh (on macOS it
+changes nothing).
+
+--- a/src/gpu/d3d12/SDL_gpu_d3d12.c
++++ b/src/gpu/d3d12/SDL_gpu_d3d12.c
+@@ -1566,7 +1566,8 @@
+     SDL_GPUFence *fence)
+ {
+     D3D12Fence *d3d12Fence = (D3D12Fence *)fence;
+-    return ID3D12Fence_GetCompletedValue(d3d12Fence->handle) == D3D12_FENCE_SIGNAL_VALUE;
++    /* sink: >=, since a removed device's fences read UINT64_MAX (all done). */
++    return ID3D12Fence_GetCompletedValue(d3d12Fence->handle) >= D3D12_FENCE_SIGNAL_VALUE;
+ }
+ 
+ static void D3D12_INTERNAL_DestroyDescriptorHeap(D3D12DescriptorHeap *descriptorHeap)
+@@ -7934,14 +7935,23 @@
+         return false;
+     }
+ 
++    /* sink: on a removed device these fail; the rest still runs, since it's
++     * what lets go of the textures, buffers and pipelines the command
++     * buffer used (and the device with them). */
+     res = ID3D12CommandAllocator_Reset(commandBuffer->commandAllocator);
+-    CHECK_D3D12_ERROR_AND_RETURN("Could not reset command allocator", false);
+-
+-    res = ID3D12GraphicsCommandList_Reset(
+-        commandBuffer->graphicsCommandList,
+-        commandBuffer->commandAllocator,
+-        NULL);
+-    CHECK_D3D12_ERROR_AND_RETURN("Could not reset command list", false);
++    if (FAILED(res)) {
++        D3D12_INTERNAL_SetError(renderer, "Could not reset command allocator", res);
++        result = false;
++    } else {
++        res = ID3D12GraphicsCommandList_Reset(
++            commandBuffer->graphicsCommandList,
++            commandBuffer->commandAllocator,
++            NULL);
++        if (FAILED(res)) {
++            D3D12_INTERNAL_SetError(renderer, "Could not reset command list", res);
++            result = false;
++        }
++    }
+ 
+     // Return descriptor heaps to pool, pools own their own locks
+     for (i = 0; i < commandBuffer->usedDescriptorHeapCount; i += 1) {
+@@ -8205,7 +8215,7 @@
+         Uint64 fenceValue = ID3D12Fence_GetCompletedValue(
+             renderer->submittedCommandBuffers[i]->inFlightFence->handle);
+ 
+-        if (fenceValue == D3D12_FENCE_SIGNAL_VALUE) {
++        if (fenceValue >= D3D12_FENCE_SIGNAL_VALUE) { /* sink: UINT64_MAX once the device is removed */
+             result &= D3D12_INTERNAL_CleanCommandBuffer(
+                 renderer,
+                 renderer->submittedCommandBuffers[i],
+@@ -8265,15 +8275,13 @@
+     SDL_GPURenderer *driverData)
+ {
+     D3D12Renderer *renderer = (D3D12Renderer *)driverData;
++    /* sink: without a fence (none can be made on a removed device) the
++     * cleanup below still runs. */
+     D3D12Fence *fence = D3D12_INTERNAL_AcquireFence(renderer);
+-    if (!fence) {
+-        return false;
+-    }
+-    HRESULT res;
+ 
+     SDL_LockMutex(renderer->submitLock);
+ 
+-    if (renderer->commandQueue) {
++    if (fence && renderer->commandQueue) {
+         // Insert a signal into the end of the command queue...
+         ID3D12CommandQueue_Signal(
+             renderer->commandQueue,
+@@ -8281,13 +8289,16 @@
+             D3D12_FENCE_SIGNAL_VALUE);
+ 
+         // ...and then block on it.
+-        if (ID3D12Fence_GetCompletedValue(fence->handle) != D3D12_FENCE_SIGNAL_VALUE) {
+-            res = ID3D12Fence_SetEventOnCompletion(
++        /* sink: < rather than !=: a removed device's fences read UINT64_MAX,
++         * and there's nothing to wait for. If the wait can't be set up (the
++         * device went), carry on to the cleanup below, which lets go of
++         * everything holding the device, rather than returning with
++         * submitLock held. */
++        if (ID3D12Fence_GetCompletedValue(fence->handle) < D3D12_FENCE_SIGNAL_VALUE &&
++            SUCCEEDED(ID3D12Fence_SetEventOnCompletion(
+                 fence->handle,
+                 D3D12_FENCE_SIGNAL_VALUE,
+-                fence->event);
+-            CHECK_D3D12_ERROR_AND_RETURN("Setting fence event failed", false);
+-
++                fence->event))) {
+             DWORD waitResult = WaitForSingleObject(fence->event, INFINITE);
+             if (waitResult == WAIT_FAILED) {
+                 SDL_UnlockMutex(renderer->submitLock);
+@@ -8296,11 +8307,13 @@
+         }
+     }
+ 
+-    D3D12_ReleaseFence(
+-        (SDL_GPURenderer *)renderer,
+-        (SDL_GPUFence *)fence);
++    if (fence) {
++        D3D12_ReleaseFence(
++            (SDL_GPURenderer *)renderer,
++            (SDL_GPUFence *)fence);
++    }
+ 
+-    bool result = true;
++    bool result = fence != NULL;
+ 
+     // Clean up
+     for (Sint32 i = renderer->submittedCommandBufferCount - 1; i >= 0; i -= 1) {
+@@ -8327,25 +8340,42 @@
+ 
+     SDL_LockMutex(renderer->submitLock);
+ 
++    /* sink: fences already done (a removed device's read UINT64_MAX) aren't
++     * waited on, and a failure unlocks submitLock before returning. */
++    Uint32 numEvents = 0;
++    bool anyDone = false;
+     for (Uint32 i = 0; i < numFences; i += 1) {
+         fence = (D3D12Fence *)fences[i];
+ 
++        if (ID3D12Fence_GetCompletedValue(fence->handle) >= D3D12_FENCE_SIGNAL_VALUE) {
++            anyDone = true;
++            continue;
++        }
+         res = ID3D12Fence_SetEventOnCompletion(
+             fence->handle,
+             D3D12_FENCE_SIGNAL_VALUE,
+             fence->event);
+-        CHECK_D3D12_ERROR_AND_RETURN("Setting fence event failed", false);
++        if (FAILED(res)) {
++            D3D12_INTERNAL_SetError(renderer, "Setting fence event failed", res);
++            SDL_stack_free(events);
++            SDL_UnlockMutex(renderer->submitLock);
++            return false;
++        }
+ 
+-        events[i] = fence->event;
++        events[numEvents++] = fence->event;
+     }
+ 
+-    DWORD waitResult = WaitForMultipleObjects(
+-        numFences,
+-        events,
+-        waitAll,
+-        INFINITE);
++    DWORD waitResult = 0;
++    if (numEvents > 0 && !(anyDone && !waitAll)) {
++        waitResult = WaitForMultipleObjects(
++            numEvents,
++            events,
++            waitAll,
++            INFINITE);
++    }
+ 
+     if (waitResult == WAIT_FAILED) {
++        SDL_stack_free(events);
+         SDL_UnlockMutex(renderer->submitLock);
+         SET_STRING_ERROR_AND_RETURN("Wait failed", false); // TODO: is there a better way to report this?
+     }
+@@ -8357,7 +8387,7 @@
+         Uint64 fenceValue = ID3D12Fence_GetCompletedValue(
+             renderer->submittedCommandBuffers[i]->inFlightFence->handle);
+ 
+-        if (fenceValue == D3D12_FENCE_SIGNAL_VALUE) {
++        if (fenceValue >= D3D12_FENCE_SIGNAL_VALUE) { /* sink: UINT64_MAX once the device is removed */
+             result &= D3D12_INTERNAL_CleanCommandBuffer(
+                 renderer,
+                 renderer->submittedCommandBuffers[i],
