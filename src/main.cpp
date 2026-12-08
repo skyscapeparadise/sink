@@ -4820,6 +4820,7 @@ void SDL_AppQuit(void* appstate, SDL_AppResult result) {
     win_update::stop();
 #endif
     g_app_state = nullptr;
+    demo_clock::stop();  // a capture's demo thread, so it can be joined
 
     AppState* state = static_cast<AppState*>(appstate);
     if (state) {

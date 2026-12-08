@@ -34,5 +34,8 @@ void leave();
 void advance_to(Clock::duration t);
 // Whether a thread expected by expect_thread() has left.
 bool thread_done();
+// Back to the real clock, waking the demo's thread: quitting mid-capture
+// joins that thread, which would otherwise wait for a frame forever.
+void stop();
 
 }  // namespace demo_clock

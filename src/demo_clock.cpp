@@ -42,7 +42,7 @@ void sleep_until(TimePoint t) {
         g_sleeping = true;
         g_wake_at = t;
         g_settled.notify_all();
-        g_wake.wait(lock, [&] { return g_frame_time >= t; });
+        g_wake.wait(lock, [&] { return !g_simulated || g_frame_time >= t; });
         g_sleeping = false;
     }
     if (t > t_now) t_now = t;
@@ -88,6 +88,12 @@ void advance_to(Clock::duration t) {
 bool thread_done() {
     std::lock_guard<std::mutex> lock(g_mutex);
     return g_was_expected && g_threads == 0;
+}
+
+void stop() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_simulated = false;
+    g_wake.notify_all();
 }
 
 }  // namespace demo_clock
