@@ -1522,7 +1522,42 @@ static void test_dropped_path_quoting() {
         CHECK(out == path);
     }
 #else
+    // cmd, and any shell not named: double quotes.
     CHECK(quoted_dropped_path("C:\\Users\\moon\\my notes.txt") == "\"C:\\Users\\moon\\my notes.txt\"");
+    CHECK(quoted_dropped_path("C:\\a b", "cmd") == "\"C:\\a b\"");
+    // PowerShell: literal single quotes, a quote in the path doubled.
+    CHECK(quoted_dropped_path("C:\\$Recycle.Bin\\price$5.txt", "powershell") == "'C:\\$Recycle.Bin\\price$5.txt'");
+    CHECK(quoted_dropped_path("C:\\moon's file", "pwsh") == "'C:\\moon''s file'");
+    CHECK(quoted_dropped_path("C:\\\xE2\x80\x99x", "pwsh") == "'C:\\\xE2\x80\x99\xE2\x80\x99x'");
+    // Git Bash: as on the Mac, the backslashes kept.
+    CHECK(quoted_dropped_path("C:\\moon's $x", "bash") == "'C:\\moon'\\''s $x'");
+    // WSL: the path as Linux sees it.
+    CHECK(quoted_dropped_path("C:\\Users\\moon\\my notes.txt", "wsl") == "'/mnt/c/Users/moon/my notes.txt'");
+    CHECK(quoted_dropped_path("\\\\wsl$\\Ubuntu\\home\\moon\\a", "wsl") == "'/home/moon/a'");
+    CHECK(quoted_dropped_path("\\\\wsl.localhost\\Ubuntu\\home\\moon", "wsl") == "'/home/moon'");
+    // Windows PowerShell itself reads each one back as the same path.
+    const char* paths[] = { "C:\\a b\\c.txt", "C:\\$Recycle.Bin\\x", "C:\\it's `y` \"q\" $HOME", "C:\\''" };
+    for (const char* path : paths) {
+        const char* temp = std::getenv("TEMP");
+        const std::string script = std::string(temp ? temp : ".") + "\\sink_drop_test.ps1";
+        FILE* w = fopen(script.c_str(), "wb");
+        CHECK(w != nullptr);
+        if (!w) continue;
+        const std::string body = "[Console]::Out.Write(" + quoted_dropped_path(path, "powershell") + ")";
+        fwrite(body.data(), 1, body.size(), w);
+        fclose(w);
+        const std::string cmd = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script + "\"";
+        FILE* f = _popen(cmd.c_str(), "r");
+        CHECK(f != nullptr);
+        if (!f) continue;
+        std::string out;
+        char buf[256];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, n);
+        _pclose(f);
+        remove(script.c_str());
+        CHECK(out == path);
+    }
 #endif
 }
 

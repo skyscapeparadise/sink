@@ -2385,7 +2385,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
             if (!pane || pane->demo_owned.load()) break;
             tw->focused = pane;
             paste_into_pane(*pane, event->type == SDL_EVENT_DROP_FILE
-                                       ? quoted_dropped_path(event->drop.data) + " "
+                                       ? quoted_dropped_path(event->drop.data, pane->pty.program_name()) + " "
                                        : std::string(event->drop.data));
             break;
         }
