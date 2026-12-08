@@ -789,9 +789,11 @@ static float get_top_offset_pts(TerminalWindow* tw) {
     if (is_native_fullscreen(tw->window)) return std::max(0.0f, native);
     if (native > base) return native;
 #elif defined(_WIN32)
-    // The strip is sink's whole title bar on Windows (title_bar.hpp); full
-    // screen has none.
+    // The strip is sink's whole title bar on Windows (title_bar.hpp), one
+    // height whatever the preset's title_bar says: that's macOS's vibrancy,
+    // which Windows has no counterpart of. Full screen has none.
     if (is_native_fullscreen(tw->window)) return 0.0f;
+    base = 32.0f;
 #endif
     return base;
 }

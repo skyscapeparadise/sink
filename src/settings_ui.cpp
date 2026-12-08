@@ -748,7 +748,11 @@ void SettingsUI::init_layout() {
     button(TEXT_RESET, "use theme's color", 324.0f, Y(362.0f), 152.0f);
     // Beside the theme button, level with it, rather than a row of their own.
     toggle(8, "crt effect", crt_effect_enabled_, 290.0f, Y(328.0f), 92.0f);
+#if !defined(_WIN32)
+    // macOS's vibrancy behind the title bar. Windows draws its own title bar
+    // (title_bar.cpp), with nothing for this to change.
     toggle(7, "title bar", vibrancy_enabled_, 392.0f, Y(328.0f), 84.0f);
+#endif
 
     button(3, "select font...", 24.0f, Y(432.0f), 125.0f);
     toggle(9, "ligatures", ligatures_enabled_, 24.0f, Y(470.0f), 150.0f);
