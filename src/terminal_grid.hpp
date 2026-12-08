@@ -292,6 +292,14 @@ public:
         current_bg_packed_ = palette_ref(std::clamp(index, 0, 255));
     }
     void set_current_fg_default() { current_fg_ = default_fg_; current_fg_packed_ = default_fg_ref(); }
+    // Windows PowerShell 5.1's PSReadLine 2.0 draws the command line in
+    // white on an explicit black background (SGR 37;40), meaning the
+    // console's own colours. Windows' built-in console turned that back
+    // into the default; the ConPTY sink ships passes it through, and over a
+    // video or glass the gaps between words, and the blanks left by a
+    // delete, showed as dark blocks. In its panes, black is the background.
+    void set_black_bg_is_default(bool on) { black_bg_is_default_ = on; }
+    bool black_bg_is_default() const { return black_bg_is_default_; }
     const SDL_FColor& get_current_fg() const { return current_fg_; }
     const SDL_FColor& get_current_bg() const { return current_bg_; }
     void set_current_attrs(uint8_t attrs) { current_attrs_ = attrs; }
@@ -780,6 +788,7 @@ private:
     
     // Selection state variables
     bool has_selection_ = false;
+    bool black_bg_is_default_ = false;  // see set_black_bg_is_default
     int select_start_col_ = -1;
     int select_start_row_ = -1;
     int select_end_col_ = -1;

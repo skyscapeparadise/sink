@@ -1086,6 +1086,7 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
     if (!tw->fpane().pty.spawn(cols, rows, inherit_cwd, cell_px_w, cell_px_h)) {
         std::cerr << "Failed to initialize PTY shell context" << std::endl;
     }
+    tw->fpane().lock()->set_black_bg_is_default(tw->fpane().pty.program_name() == "powershell");
     // Titled after the shell until it titles itself (Windows; see program_name).
     if (!tw->fpane().pty.program_name().empty()) tw->shell_title = tw->fpane().pty.program_name();
 
@@ -1337,6 +1338,7 @@ static void split_focused_pane(AppState* state, TerminalWindow* tw, bool vertica
         std::cerr << "split: failed to spawn PTY for new pane" << std::endl;
         return;
     }
+    new_pane->lock()->set_black_bg_is_default(new_pane->pty.program_name() == "powershell");
 
     leaf->a = std::make_unique<PaneNode>();
     leaf->a->pane = std::move(leaf->pane);
@@ -2846,7 +2848,10 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
                 perform_cut_action(tw);
                 return SDL_APP_CONTINUE;
             }
-            if (!(mod & SDL_KMOD_GUI) && sym != SDLK_BACKSPACE && sym != SDLK_DELETE) {
+            // A modifier on its own clears nothing: on Windows the shortcuts
+            // are Ctrl+Shift ones, and their first key down would otherwise
+            // take away the selection they're about to cut or copy.
+            if (!(mod & SDL_KMOD_GUI) && !is_modifier_key(sym) && sym != SDLK_BACKSPACE && sym != SDLK_DELETE) {
                 tw->fpane().lock()->clear_selection();
             }
             tw->fpane().lock()->reset_scroll();
@@ -3999,6 +4004,9 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             if (SDL_HasClipboardText()) {
                 char* text = SDL_GetClipboardText();
                 if (text) {
+                    // The pasted text moves what's after it, so a highlight
+                    // left in place would be over something else.
+                    tw->fpane().lock()->clear_selection();
                     tw->fpane().lock()->note_user_edit();
                     if (tw->fpane().lock()->is_bracketed_paste_active()) {
                         // Wrap in bracketed-paste markers so the shell treats the

@@ -2945,6 +2945,25 @@ static void test_synchronized_output_open_across_slice() {
 // follows it. When sync_output searched the bytes for the whole sequence,
 // neither read contained it, and the text after it was drawn unheld. Also an
 // opening set together with another mode, which the search never matched.
+// Windows PowerShell 5.1's PSReadLine paints its command line white on an
+// explicit black (37;40). In its panes that black is the default background,
+// so the gaps between words and the blanks a delete leaves show what's behind
+// them rather than dark blocks. Elsewhere black is black.
+static void test_powershell_black_is_default_background() {
+    TerminalGrid g; g.resize(20, 2);
+    ANSIParser p;
+    feed(p, g, "[37m[40m [0m");
+    CHECK(g.get_cell_at(0, 0).bg.a != 0);  // black, not the see-through default
+
+    TerminalGrid ps; ps.resize(20, 2);
+    ps.set_black_bg_is_default(true);
+    feed(p, ps, "[37m[40m [0m");
+    CHECK(ps.get_cell_at(0, 0).bg.a == 0);  // the default: what's behind shows through
+    // Other colours are still theirs.
+    feed(p, ps, "[41m [0m");
+    CHECK(ps.get_cell_at(1, 0).bg.a != 0);
+}
+
 static void test_synchronized_output_open_across_reads() {
     auto never = []() { return false; };
     const std::string open = "\x1b[?2026h";
@@ -3100,6 +3119,7 @@ int main() {
     test_synchronized_output_holds_output();
     test_synchronized_output_open_across_slice();
     test_synchronized_output_open_across_reads();
+    test_powershell_black_is_default_background();
     test_unused_controls_and_cancel();
     test_malformed_utf8_is_replaced();
     test_kitty_placement_keeps_proportions();

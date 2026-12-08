@@ -1475,6 +1475,8 @@ void ANSIParser::process_csi_sequence(TerminalGrid& grid, char command) {
                 } else if (param >= 30 && param <= 37) {
                     fg_base_index_ = param - 30;
                     apply_base_fg();
+                } else if (param == 40 && grid.black_bg_is_default()) {
+                    grid.set_current_bg(grid.get_default_bg());  // see set_black_bg_is_default
                 } else if (param >= 40 && param <= 47) {
                     grid.set_current_bg_index(param - 40);
                 } else if (param >= 90 && param <= 97) {
