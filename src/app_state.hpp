@@ -220,6 +220,10 @@ struct TerminalWindow {
     std::thread demo_thread;
 
     bool has_video = false;
+    // After a GPU reset, while no new renderer could be made yet: the video
+    // to reopen once one is (main.cpp's recover_from_gpu_reset).
+    bool restore_video = false;
+    std::string restore_video_path;
     // The preset this window shows, and its background and font. Usually
     // the active preset, but a window opened with File > New Window with
     // Preset has its own -- kept when its font is reloaded for a new

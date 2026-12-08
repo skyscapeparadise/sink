@@ -44,6 +44,7 @@
 #include "win_update.hpp"
 #include "title_bar.hpp"
 #include "crash_log_win.hpp"
+#include <d3d12.h>  // the GPU device, to notice a driver reset
 #include "private_files.hpp"
 static void render_title_bar(AppState* state, TerminalWindow* tw);
 static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float y);
@@ -1163,6 +1164,7 @@ static void destroy_terminal_window(TerminalWindow* tw) {
     }
 #if defined(_WIN32)
     tw->title_font.cleanup();
+    win_frame::unbind_swapchain(tw->window);  // before the device it holds goes
 #endif
     if (tw->renderer) {
         SDL_DestroyRenderer(tw->renderer);
@@ -1561,10 +1563,19 @@ static void render_pane_dividers(TerminalWindow* tw, PaneNode* node, float scale
 // FFmpeg decode context and its SDL_Texture together), so it's closed and
 // reopened from the same path/position-0 rather than migrated -- a brief
 // restart to frame 0, traded for the toggle actually being live.
-static bool recreate_renderer_for_hdr_console(AppState* state, TerminalWindow* tw, bool want_linear_colorspace) {
-    bool degraded = false; // set if the requested colorspace had to be dropped
-    bool had_video = tw->has_video;
-    std::string video_path_to_reopen = tw->video_path.empty() ? state->video_path : tw->video_path;
+// What release_window_renderer() takes down that rebuild_window_renderer()
+// brings back.
+struct RendererRestore {
+    bool had_video = false;
+    std::string video_path;
+};
+
+// The first half of recreate_renderer_for_hdr_console(): the renderer and
+// everything made against it go; the window is left without one.
+static RendererRestore release_window_renderer(AppState* state, TerminalWindow* tw) {
+    RendererRestore restore;
+    restore.had_video = tw->has_video;
+    restore.video_path = tw->video_path.empty() ? state->video_path : tw->video_path;
 
     // Order matters: everything that owns a texture/shader-state against
     // the current renderer must be torn down *before* that renderer is
@@ -1588,10 +1599,24 @@ static bool recreate_renderer_for_hdr_console(AppState* state, TerminalWindow* t
         pane->lock()->images().release_textures();
     }
 
+#if defined(_WIN32)
+    // The composition visual holds the old swapchain and, through it, the
+    // old Direct3D device: it goes first (win_frame::unbind_swapchain).
+    win_frame::unbind_swapchain(tw->window);
+#endif
     if (tw->renderer) {
         SDL_DestroyRenderer(tw->renderer);
         tw->renderer = nullptr;
     }
+    return restore;
+}
+
+// The second half: a new renderer for the window, with everything on it.
+static bool rebuild_window_renderer(AppState* state, TerminalWindow* tw, bool want_linear_colorspace,
+                                    const RendererRestore& restore) {
+    bool degraded = false; // set if the requested colorspace had to be dropped
+    const bool had_video = restore.had_video;
+    const std::string& video_path_to_reopen = restore.video_path;
 
     if (want_linear_colorspace) {
         SDL_PropertiesID props = SDL_CreateProperties();
@@ -1661,6 +1686,57 @@ static bool recreate_renderer_for_hdr_console(AppState* state, TerminalWindow* t
     // the window is drawable, but hdr console is not actually on.
     return !degraded;
 }
+
+static bool recreate_renderer_for_hdr_console(AppState* state, TerminalWindow* tw, bool want_linear_colorspace) {
+    const RendererRestore restore = release_window_renderer(state, tw);
+    return rebuild_window_renderer(state, tw, want_linear_colorspace, restore);
+}
+
+#if defined(_WIN32)
+// Whether Direct3D has removed the device under this renderer: the driver
+// reset the GPU (Windows does after a hang, a driver update, a crash in
+// another app), or it went away. SDL's GPU backend doesn't recover from
+// that, and drawing on regardless crashed or hung sink.
+static bool gpu_device_removed(SDL_Renderer* renderer) {
+    SDL_GPUDevice* gpu = renderer ? SDL_GetGPURendererDevice(renderer) : nullptr;
+    if (!gpu) return false;
+    auto* device = static_cast<ID3D12Device*>(
+        SDL_GetPointerProperty(SDL_GetGPUDeviceProperties(gpu), "SDL.gpu.device.d3d12.device", nullptr));
+    return device && device->GetDeviceRemovedReason() != S_OK;
+}
+
+// Each frame, before drawing: after a GPU reset, every window gets a new
+// renderer (and video, shaders, fonts), as the hdr console toggle does.
+// They all let go of the old device before any makes a new one, since
+// Direct3D gives back the same removed device while anything still holds
+// it. A window left without one (the GPU not back yet) tries again a second
+// later.
+static void recover_from_gpu_reset(AppState* state) {
+    static Uint64 retry_at = 0;
+    bool lost = false, missing = false;
+    for (TerminalWindow* tw : state->windows) {
+        if (!tw->renderer) missing = true;
+        else if (gpu_device_removed(tw->renderer)) lost = true;
+    }
+    if (!lost && !(missing && SDL_GetTicks() >= retry_at)) return;
+    if (lost) std::cerr << "GPU device removed (a driver reset?): making new renderers" << std::endl;
+
+    std::vector<RendererRestore> restores;
+    restores.reserve(state->windows.size());
+    for (TerminalWindow* tw : state->windows) {
+        // A window still without a renderer keeps what it had to bring back.
+        restores.push_back(tw->renderer ? release_window_renderer(state, tw)
+                                        : RendererRestore{ tw->restore_video, tw->restore_video_path });
+    }
+    for (size_t i = 0; i < state->windows.size(); ++i) {
+        TerminalWindow* tw = state->windows[i];
+        rebuild_window_renderer(state, tw, tw->hdr_console_enabled, restores[i]);
+        tw->restore_video = !tw->renderer && restores[i].had_video;
+        tw->restore_video_path = tw->renderer ? std::string() : restores[i].video_path;
+    }
+    retry_at = SDL_GetTicks() + 1000;
+}
+#endif
 
 // Gives one window a preset's look. The video and font are reopened only
 // when they change: a live reload that touched exposure shouldn't restart
@@ -2116,6 +2192,13 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
 
 #if defined(_WIN32)
     crash_log::install(private_files::config_root());
+    // Direct3D 12 stays loaded for as long as sink runs. SDL loads it with
+    // each GPU device and unloads it with each one; unloaded while anything
+    // still held a device (the window's composition swapchain, FFmpeg's
+    // decoder), it took the device's state with it, and the next device
+    // made (hdr console's renderer swap, recovering from a GPU reset)
+    // crashed in D3D12Core.
+    LoadLibraryW(L"d3d12.dll");
 #endif
 
     SDL_SetAppMetadata("sink", SINK_VERSION, "com.rainmultimedia.sink");
@@ -3990,6 +4073,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     if (!state) return SDL_APP_FAILURE;
 #if defined(_WIN32)
     crash_log::heartbeat();  // the hang watchdog's sign of life (crash_log_win.cpp)
+    recover_from_gpu_reset(state);
 #endif
 
     // Settings changes reach sink.toml once they stop coming; changes made

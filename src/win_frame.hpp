@@ -78,6 +78,9 @@ void presented(SDL_Window* window);
 // only kind whose alpha Windows honours. This shows it, in a visual over the
 // window, and again whenever SDL makes a new one.
 void bind_swapchain(SDL_Window* window);
+// Takes the swapchain out of its visual. Call before destroying the window's
+// renderer: the visual otherwise keeps the old Direct3D device alive.
+void unbind_swapchain(SDL_Window* window);
 // The frosted glass: Windows blurs what's behind the window's see-through
 // parts. (macOS's glass also takes a roughness; Windows' blur has one
 // strength.)

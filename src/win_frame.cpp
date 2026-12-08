@@ -500,6 +500,19 @@ void bind_swapchain(SDL_Window* window) {
     f->bound_swapchain = swapchain;
 }
 
+void unbind_swapchain(SDL_Window* window) {
+    Frame* f = frame_of(window);
+    if (!f || !f->visual) return;
+    // The visual holds the swapchain, which holds SDL's queue and so its
+    // Direct3D device. Let go of it, and wait until composition has too, so
+    // the device goes with the renderer rather than at some later commit,
+    // after SDL has unloaded Direct3D: the next D3D12CreateDevice then
+    // crashed in D3D12Core (hdr console's renderer swap).
+    f->visual->SetContent(nullptr);
+    if (SUCCEEDED(f->dcomp->Commit())) f->dcomp->WaitForCommitCompletion();
+    f->release_composition();
+}
+
 void set_blur(SDL_Window* window, bool on) {
     Frame* f = frame_of(window);
     if (!f || f->blur == on) return;
