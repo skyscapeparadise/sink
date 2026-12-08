@@ -20,6 +20,7 @@
 #include "prompt_editing.hpp"
 #include "ansi_parser.hpp"
 #include "video_engine.hpp"
+#include "demo_clock.hpp"
 #include "settings_ui.hpp"
 #include "sink_demo.hpp"
 #include "app_state.hpp"
@@ -81,13 +82,23 @@ static bool g_threaded_parse = true;
 // Each frame shows the next frame of the video whatever the clock says (see
 // VideoEngine::set_step_frames), so frame N of the capture is frame N of the
 // video and a capture as long as the video loops with it.
+//
+// With SINK_CAPTURE_DEMO set too, it captures a run of sinkdemo instead:
+// typed at the prompt, played through, and two seconds of the prompt it
+// leaves. The demo keeps time by demo_clock, which moves one frame per frame
+// captured, so it comes out at its real pace. Frames assume a
+// 23.976 fps video background, as the pool's is.
 struct FrameCapture {
     std::string dir;
     int frames = 96;
     int written = 0;
     Uint64 started = 0;
     bool stepping = false;
+    bool demo = false;
 };
+static constexpr Sint64 kCaptureFrameNum = 1001;     // a frame lasts 1001/24000 s
+static constexpr Sint64 kCaptureFrameDen = 24000;
+static constexpr int kCaptureDemoTailFrames = 48;  // the prompt after, ~2s
 static FrameCapture g_capture;
 // The shell the next new tab runs, when one was picked for it (the menu's
 // New Tab with Shell); empty for [shell]'s. Taken by create_terminal_window.
@@ -2210,6 +2221,10 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     if (const char* dir = SDL_getenv("SINK_CAPTURE_DIR"); dir && *dir) {
         g_capture.dir = dir;
         if (const char* n = SDL_getenv("SINK_CAPTURE_FRAMES"); n && std::atoi(n) > 0) g_capture.frames = std::atoi(n);
+        if (const char* d = SDL_getenv("SINK_CAPTURE_DEMO"); d && *d && *d != '0') {
+            g_capture.demo = true;
+            g_capture.frames = INT_MAX;  // until the demo ends; see the frame loop
+        }
     }
 
 #if defined(_WIN32)
@@ -4257,6 +4272,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         elapsed = current_tick - state->last_tick;
     }
     float dt = elapsed / 1000.0f;
+    if (g_capture.stepping) dt = static_cast<float>(kCaptureFrameNum) / kCaptureFrameDen;  // capture: frame time
     state->last_tick = current_tick;
 
     // Sync settings from UI in real-time
@@ -4630,7 +4646,24 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
                 tw->video_engine.set_step_frames(true);
                 tw->video_engine.start();
                 g_capture.stepping = true;
+                if (g_capture.demo) {
+                    // As start_demo does when sinkdemo is typed, without the
+                    // Enter: the capture's shell isn't really running it.
+                    demo_clock::start_simulated();
+                    demo_clock::expect_thread();
+                    if (tw->demo_thread.joinable()) tw->demo_thread.join();
+                    tw->demo_pane = tw->focused;
+                    tw->demo_running.store(true);
+                    tw->focused->demo_owned.store(true);
+                    tw->focused->pty.demo_begin();
+                    tw->demo_thread = std::thread([tw, state]() { SinkDemo::run_demo_for_capture(tw, state); });
+                }
             }
+        }
+        if (capturing && g_capture.stepping && g_capture.demo) {
+            // The demo, run up to this frame's time before it's drawn.
+            demo_clock::advance_to(std::chrono::nanoseconds(
+                g_capture.written * kCaptureFrameNum * 1000000000LL / kCaptureFrameDen));
         }
 
         // The video, when that's the background.
@@ -4733,7 +4766,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             const double pts = tw->video_engine.step_pts();
             SDL_Surface* shot = SDL_RenderReadPixels(tw->renderer, nullptr);
             char name[32];
-            SDL_snprintf(name, sizeof(name), "frame_%03d.bmp", g_capture.written);
+            SDL_snprintf(name, sizeof(name), g_capture.demo ? "frame_%05d.bmp" : "frame_%03d.bmp", g_capture.written);
             const std::string path = g_capture.dir + "/" + name;
             if (!shot || !SDL_SaveBMP(shot, path.c_str())) {
                 std::cerr << "capture: couldn't save " << path << ": " << SDL_GetError() << std::endl;
@@ -4743,7 +4776,11 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             std::cout << "capture: " << name << " " << shot->w << "x" << shot->h
                       << " video " << pts << "s" << std::endl;
             SDL_DestroySurface(shot);
-            if (++g_capture.written == g_capture.frames) {
+            ++g_capture.written;
+            if (g_capture.demo && g_capture.frames == INT_MAX && demo_clock::thread_done()) {
+                g_capture.frames = g_capture.written + kCaptureDemoTailFrames;
+            }
+            if (g_capture.written == g_capture.frames) {
                 // A quit event, not just SDL_APP_SUCCESS: the menu timer
                 // also runs this (trigger_menu_render_tick) and ignores
                 // what it returns.

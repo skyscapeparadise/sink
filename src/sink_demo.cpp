@@ -1,4 +1,5 @@
 #include "sink_demo.hpp"
+#include "demo_clock.hpp"
 #include "terminal_grid.hpp"
 #include "pty_bridge.hpp"
 #include "ansi_parser.hpp"
@@ -139,18 +140,21 @@ void request_abort(TerminalWindow* tw) {
 }
 
 static bool sleep_interruptible(TerminalWindow* tw, int ms) {
+    // To a deadline, so the wait is `ms` long whatever each 10ms step takes
+    // (and on the simulated clock, as long as `ms`, not one frame per step).
+    const auto deadline = demo_clock::now() + std::chrono::milliseconds(ms);
     if (!tw) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        demo_clock::sleep_until(deadline);
         return false;
     }
-    int ticks = ms / 10;
-    if (ticks <= 0) ticks = 1;
-    for (int t = 0; t < ticks; ++t) {
+    for (;;) {
         if (tw->demo_skip_requested.load() || tw->demo_abort.load()) {
             tw->demo_skip_requested.store(false);
             return true;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        const auto now = demo_clock::now();
+        if (now >= deadline) break;
+        demo_clock::sleep_until(std::min(deadline, now + std::chrono::milliseconds(10)));
     }
     return tw->demo_skip_requested.exchange(false) || tw->demo_abort.load();
 }
@@ -367,17 +371,16 @@ static bool type_lyrics(TerminalWindow* tw, const std::string& lyrics) {
     double typing_ms = kLyricSongMs - kLyricLinePauseMs * static_cast<double>(lines.size());
     double ms_per_char = std::max(kLyricMinMsPerChar, typing_ms / static_cast<double>(std::max<size_t>(chars, 1)));
 
-    using clock = std::chrono::steady_clock;
     for (const auto& l : lines) {
         size_t i = 0;
         double owed = 0.0;  // characters due but not yet typed
-        auto last = clock::now();
+        auto last = demo_clock::now();
         while (i < l.size()) {
             if (sleep_interruptible(tw, 10)) {
                 feed_to_terminal(tw, l.substr(i) + "\r\n");
                 return true;
             }
-            auto now = clock::now();
+            auto now = demo_clock::now();
             owed += std::chrono::duration<double, std::milli>(now - last).count() / ms_per_char;
             last = now;
             size_t j = i;
@@ -532,22 +535,21 @@ static constexpr double kDrainMs = 900.0;
 // caught up rather than stretching the phase. Returns false if Tab or a
 // closing window cut it short.
 static bool run_timed_phase(TerminalWindow* tw, double duration_ms, const std::function<void(double)>& draw) {
-    using clock = std::chrono::steady_clock;
-    const auto start = clock::now();
+    const auto start = demo_clock::now();
     const auto frame = std::chrono::microseconds(1000000 / kIntroFps);
     auto next = start;
     for (;;) {
         if (tw->demo_skip_requested.load() || tw->demo_abort.load()) return false;
-        double t = std::chrono::duration<double, std::milli>(clock::now() - start).count() / duration_ms;
+        double t = std::chrono::duration<double, std::milli>(demo_clock::now() - start).count() / duration_ms;
         if (t >= 1.0) {
             draw(1.0);
             return true;
         }
         draw(t);
         next += frame;
-        auto now = clock::now();
+        auto now = demo_clock::now();
         if (next < now) next = now;
-        std::this_thread::sleep_until(next);
+        demo_clock::sleep_until(next);
     }
 }
 
@@ -977,7 +979,7 @@ static void play_cpp_video_as_text(TerminalWindow* tw, const std::string& dat_pa
     // otherwise playback starts from a clean screen.
     feed_to_terminal(tw, intro ? "\033[?25l\033[3J" : "\033[?25l\033[2J\033[3J\033[H"); // Hide cursor, clear scrollback (and screen)
 
-    auto start_clock = std::chrono::high_resolution_clock::now();
+    auto start_clock = demo_clock::now();
     int frame_count = 0;
     double frame_delay_sec = 1.0 / 23.976;
     bool intro_pending = intro != nullptr;
@@ -1043,7 +1045,7 @@ static void play_cpp_video_as_text(TerminalWindow* tw, const std::string& dat_pa
             intro_pending = false;
             blending = play_swim_intro(tw, *intro);
             if (tw->demo_abort.load()) return;
-            start_clock = std::chrono::high_resolution_clock::now();
+            start_clock = demo_clock::now();
             frame_count = 0;
         }
 
@@ -1064,7 +1066,7 @@ static void play_cpp_video_as_text(TerminalWindow* tw, const std::string& dat_pa
         }
 
         auto target_time = start_clock + std::chrono::microseconds(static_cast<long long>(frame_count * frame_delay_sec * 1000000.0));
-        std::this_thread::sleep_until(target_time);
+        demo_clock::sleep_until(target_time);
 
         std::string frame_buf;
         frame_buf.reserve(cols * rows * 25);
@@ -1223,6 +1225,23 @@ void run_demo(TerminalWindow* tw, AppState* state) {
         g->set_cursor_col(0);
     }
     return_to_shell(tw, '\x0c');
+}
+
+// For frame capture (SINK_CAPTURE_DEMO, see main.cpp): sinkdemo as someone
+// would run it, typed at the prompt, then the prompt it leaves behind. On
+// the simulated clock, so call demo_clock::expect_thread() before starting
+// the thread this runs on.
+void run_demo_for_capture(TerminalWindow* tw, AppState* state) {
+    demo_clock::join();
+    tw->demo_running.store(true);
+    sleep_interruptible(tw, 1000);
+    type_simulated_text(tw, "sinkdemo");
+    sleep_interruptible(tw, 300);
+    feed_to_terminal(tw, "\r\n");
+    run_demo(tw, state);
+    // The capture's shell prints nothing back, so the prompt is drawn here.
+    feed_to_terminal(tw, "moon@River ~ % ");
+    demo_clock::leave();
 }
 
 } // namespace SinkDemo

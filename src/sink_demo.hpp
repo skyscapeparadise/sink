@@ -55,6 +55,9 @@ namespace SinkDemo {
     // Execute built-in demo sequence
     void run_demo(TerminalWindow* tw, AppState* state);
 
+    // sinkdemo typed at the prompt and run, for frame capture (main.cpp).
+    void run_demo_for_capture(TerminalWindow* tw, AppState* state);
+
     // Execute built-in sinksing command
     void run_sing(TerminalWindow* tw, const std::string& song_name);
 }

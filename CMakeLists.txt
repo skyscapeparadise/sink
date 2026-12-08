@@ -352,6 +352,7 @@ set(SOURCES
     src/video_d3d12.cpp
     src/settings_ui.cpp
     src/sink_demo.cpp
+    src/demo_clock.cpp
     src/config.cpp
     src/themes.cpp
     src/keybindings.cpp
