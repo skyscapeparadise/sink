@@ -98,7 +98,8 @@ if(MSVC)
     include_directories(BEFORE SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/src/compat/win")
     # WIC for pictures (picture.cpp) and the COM it runs on.
     # comctl32 for window subclassing and dwmapi for the frame (win_frame.cpp).
-    link_libraries(windowscodecs shlwapi ole32 comctl32 dwmapi dcomp dwrite)
+    # dbghelp for the crash log's call stack (crash_log_win.cpp).
+    link_libraries(windowscodecs shlwapi ole32 comctl32 dwmapi dcomp dwrite dbghelp)
 else()
     add_compile_definitions(_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST)
     add_compile_options(
@@ -371,7 +372,8 @@ if(APPLE)
     list(APPEND SOURCES src/macos_menu.mm)
 elseif(WIN32)
     # The same interface (macos_menu.h), for Windows.
-    list(APPEND SOURCES src/platform_win.cpp src/print_win.cpp src/win_frame.cpp src/win_update.cpp src/title_bar.cpp)
+    list(APPEND SOURCES src/platform_win.cpp src/print_win.cpp src/win_frame.cpp src/win_update.cpp src/title_bar.cpp
+                        src/crash_log_win.cpp)
     # sink.exe's icon (windows/sink.ico, made by tools/make_windows_icon.ps1)
     # and version information.
     set(SINK_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/windows/sink.ico")

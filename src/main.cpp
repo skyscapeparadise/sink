@@ -43,6 +43,8 @@
 #include "win_frame.hpp"
 #include "win_update.hpp"
 #include "title_bar.hpp"
+#include "crash_log_win.hpp"
+#include "private_files.hpp"
 static void render_title_bar(AppState* state, TerminalWindow* tw);
 static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float y);
 static bool route_menu_event(AppState* state, TerminalWindow* tw, SDL_Event* event, SDL_WindowID win_id);
@@ -2112,6 +2114,10 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
         std::exit(*code);
     }
 
+#if defined(_WIN32)
+    crash_log::install(private_files::config_root());
+#endif
+
     SDL_SetAppMetadata("sink", SINK_VERSION, "com.rainmultimedia.sink");
     SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_CREATOR_STRING, "rain multimedia");
     SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_COPYRIGHT_STRING, "copyright © 2026 rain multimedia. all rights reserved.");
@@ -3982,6 +3988,9 @@ static void wait_for_next_frame(AppState* state, Uint64 wait_ms) {
 SDL_AppResult SDL_AppIterate(void* appstate) {
     AppState* state = static_cast<AppState*>(appstate);
     if (!state) return SDL_APP_FAILURE;
+#if defined(_WIN32)
+    crash_log::heartbeat();  // the hang watchdog's sign of life (crash_log_win.cpp)
+#endif
 
     // Settings changes reach sink.toml once they stop coming; changes made
     // to it by hand are picked up.
