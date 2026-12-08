@@ -74,3 +74,6 @@ __pycache__/
 
 # Scratch shaders kept at the top level, not for inclusion
 /*.frag
+
+# Release signing settings live outside the repo (see releases/windows/sign.cmd)
+releases/windows/signing.json
