@@ -21,6 +21,7 @@
 #include "ansi_parser.hpp"
 #include "video_engine.hpp"
 #include "demo_clock.hpp"
+#include "dropped_path.hpp"
 #include "settings_ui.hpp"
 #include "sink_demo.hpp"
 #include "app_state.hpp"
@@ -54,6 +55,8 @@ static std::vector<title_bar::MenuItem> menu_items(AppState* state);
 static std::vector<title_bar::MenuItem> shell_menu_items();
 static bool tab_strip_event(AppState* state, TerminalWindow* tw, SDL_Event* event);
 #endif
+
+static void paste_into_pane(Pane& pane, const std::string& text);
 
 // Forward declaration of loop iteration handler
 SDL_AppResult SDL_AppIterate(void* appstate);
@@ -2369,6 +2372,26 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
         return SDL_APP_SUCCESS;
     }
 
+    // A file dropped on a terminal: its path, quoted, pasted into the pane
+    // it was dropped on, with a space after it as Terminal does, so several
+    // files dropped together come out as separate words. Dragged text is
+    // pasted as it is. Drops on Settings aren't ours.
+    if (event->type == SDL_EVENT_DROP_FILE || event->type == SDL_EVENT_DROP_TEXT) {
+        for (TerminalWindow* tw : state->windows) {
+            if (!tw->window || SDL_GetWindowID(tw->window) != event->drop.windowID) continue;
+            if (!event->drop.data || !*event->drop.data) break;
+            Pane* pane = pane_at(tw, event->drop.x, event->drop.y);
+            if (!pane) pane = tw->focused;
+            if (!pane || pane->demo_owned.load()) break;
+            tw->focused = pane;
+            paste_into_pane(*pane, event->type == SDL_EVENT_DROP_FILE
+                                       ? quoted_dropped_path(event->drop.data) + " "
+                                       : std::string(event->drop.data));
+            break;
+        }
+        return SDL_APP_CONTINUE;
+    }
+
     // Resolve correct window ID matching the current event union state
     SDL_WindowID win_id = 0;
     if (event->type >= SDL_EVENT_WINDOW_FIRST && event->type <= SDL_EVENT_WINDOW_LAST) {
@@ -3964,6 +3987,26 @@ static std::string strip_paste_markers(const char* text, size_t len) {
     return out;
 }
 
+// Text into a pane as a paste, as Cmd+V does: inside bracketed-paste markers
+// when the program has asked for them, so the shell takes it as typed text
+// and doesn't run anything in it.
+static void paste_into_pane(Pane& pane, const std::string& text) {
+    // The pasted text moves what's after it, so a highlight left in place
+    // would be over something else.
+    pane.lock()->clear_selection();
+    pane.lock()->note_user_edit();
+    if (pane.lock()->is_bracketed_paste_active()) {
+        // The payload has its own markers stripped first, or it could close
+        // the bracket early and escape it -- see strip_paste_markers.
+        std::string body = strip_paste_markers(text.data(), text.size());
+        pane.pty.write_to_pty("\x1b[200~", 6);
+        pane.pty.write_to_pty(body.data(), body.size());
+        pane.pty.write_to_pty("\x1b[201~", 6);
+    } else {
+        pane.pty.write_to_pty(text.data(), text.size());
+    }
+}
+
 
 // How long a resize has to stop before the final layout is taken as done.
 static constexpr Uint64 kResizeSettleMs = 100;
@@ -4134,23 +4177,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             if (SDL_HasClipboardText()) {
                 char* text = SDL_GetClipboardText();
                 if (text) {
-                    // The pasted text moves what's after it, so a highlight
-                    // left in place would be over something else.
-                    tw->fpane().lock()->clear_selection();
-                    tw->fpane().lock()->note_user_edit();
-                    if (tw->fpane().lock()->is_bracketed_paste_active()) {
-                        // Wrap in bracketed-paste markers so the shell treats the
-                        // content as literal text instead of executing embedded
-                        // newlines. The payload has its own markers stripped first,
-                        // or it could close the bracket early and escape that --
-                        // see strip_paste_markers.
-                        std::string body = strip_paste_markers(text, strlen(text));
-                        tw->fpane().pty.write_to_pty("\x1b[200~", 6);
-                        tw->fpane().pty.write_to_pty(body.data(), body.size());
-                        tw->fpane().pty.write_to_pty("\x1b[201~", 6);
-                    } else {
-                        tw->fpane().pty.write_to_pty(text, strlen(text));
-                    }
+                    paste_into_pane(tw->fpane(), text);
                     SDL_free(text);
                 }
             }

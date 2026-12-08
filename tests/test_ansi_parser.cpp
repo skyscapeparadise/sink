@@ -13,6 +13,7 @@
 #include "sync_output.hpp"
 #include "key_bindings.hpp"
 #include "kitty_keyboard.hpp"
+#include "dropped_path.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -1498,6 +1499,31 @@ static std::string kitty(SDL_Keycode sym, SDL_Keymod mod, int flags,
     k.option_types_text = option_types_text;
     std::string out;
     return kitty_keyboard::encode(k, flags, out) ? out : std::string("(text)");
+}
+
+// A dropped file's path, quoted for the shell: spaces and quotes in it come
+// back out of the shell exactly as they went in.
+static void test_dropped_path_quoting() {
+#if !defined(_WIN32)
+    CHECK(quoted_dropped_path("/Users/moon/notes.txt") == "'/Users/moon/notes.txt'");
+    CHECK(quoted_dropped_path("/Users/moon/my notes.txt") == "'/Users/moon/my notes.txt'");
+    CHECK(quoted_dropped_path("/tmp/moon's file") == "'/tmp/moon'\\''s file'");
+    const char* paths[] = { "/tmp/a b", "/tmp/it's", "/tmp/$HOME `x` \"q\" \\ ! *", "/tmp/''", "/tmp/é ü" };
+    for (const char* path : paths) {
+        const std::string cmd = "/bin/sh -c 'printf %s \"$1\"' sh " + quoted_dropped_path(path);
+        FILE* f = popen(cmd.c_str(), "r");
+        CHECK(f != nullptr);
+        if (!f) continue;
+        std::string out;
+        char buf[256];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, n);
+        pclose(f);
+        CHECK(out == path);
+    }
+#else
+    CHECK(quoted_dropped_path("C:\\Users\\moon\\my notes.txt") == "\"C:\\Users\\moon\\my notes.txt\"");
+#endif
 }
 
 static void test_kitty_keyboard_encoding() {
@@ -3174,6 +3200,7 @@ int main() {
     test_decrqm();
     test_kitty_keyboard_flags();
     test_kitty_keyboard_encoding();
+    test_dropped_path_quoting();
     test_grapheme_clusters();
     test_image_placements();
     test_sixel();
