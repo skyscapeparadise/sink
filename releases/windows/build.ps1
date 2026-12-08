@@ -23,8 +23,8 @@
   build-windows.txt beside it (commit, size, SHA-256). Give the .exe to
   releases/publish_update.sh on the Mac to offer it as an update.
 
-  Signing uses releases\windows\sign.cmd (SSL.com CodeSignTool) with the
-  ESIGNER_* environment variables it describes. -SkipSign makes an unsigned
+  Signing uses releases\windows\sign.cmd: Azure Artifact Signing, as
+  whoever is signed in to the Azure CLI (az login). -SkipSign makes an unsigned
   installer for testing; Windows SmartScreen will warn about it.
 
 .EXAMPLE
