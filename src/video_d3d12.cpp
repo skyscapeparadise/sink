@@ -79,9 +79,17 @@ AVBufferRef* VideoD3D12::make_hw_device() {
     if (!device_) return nullptr;
     AVBufferRef* ref = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D12VA);
     if (!ref) return nullptr;
-    auto* hw = reinterpret_cast<AVD3D12VADeviceContext*>(reinterpret_cast<AVHWDeviceContext*>(ref->data)->hwctx);
+    auto* ctx = reinterpret_cast<AVHWDeviceContext*>(ref->data);
+    auto* hw = static_cast<AVD3D12VADeviceContext*>(ctx->hwctx);
     hw->device = device_;
-    device_->AddRef();  // the context releases it
+    device_->AddRef();
+    // FFmpeg releases the device only of a context it made itself
+    // (av_hwdevice_ctx_create); one filled in by hand gives it back here.
+    ctx->free = [](AVHWDeviceContext* c) {
+        auto* d = static_cast<AVD3D12VADeviceContext*>(c->hwctx);
+        if (d->device) d->device->Release();
+        d->device = nullptr;
+    };
     // The decoder can read a frame as a reference while it's being copied,
     // from another queue; textures both may use at once have to say so.
     hw->resource_flags = D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
