@@ -685,7 +685,7 @@ void SettingsUI::init_layout() {
     theme_list_.x = 24.0f;
     // Upward, from the theme button's top: twelve themes at 22 points each
     // run past the bottom of the window opening downward.
-    theme_list_.y = Y(324.0f);
+    theme_list_.y = Y(340.0f);
     theme_list_.w = 250.0f;
     theme_list_.upward = true;
     theme_list_.user_code = 17;  // theme picked
@@ -743,38 +743,38 @@ void SettingsUI::init_layout() {
     button(GRADIENT_ANGLE, "angle: " + std::to_string(gradient_angle_) + " deg", 24.0f, 164.0f, 250.0f);
 
     // The theme card: the theme, the text's color, and the window's look.
-    button(THEME_BTN, "theme: " + theme_list_.active, 24.0f, Y(326.0f), 250.0f);
-    button(TEXT_SWATCH, "", 108.0f, Y(362.0f), 28.0f);
-    button(TEXT_RESET, "use theme's color", 324.0f, Y(362.0f), 152.0f);
+    button(THEME_BTN, "theme: " + theme_list_.active, 24.0f, Y(342.0f), 250.0f);
+    button(TEXT_SWATCH, "", 108.0f, Y(380.0f), 28.0f);
+    button(TEXT_RESET, "use theme's color", 324.0f, Y(380.0f), 152.0f);
     // Beside the theme button, level with it, rather than a row of their own.
-    toggle(8, "crt effect", crt_effect_enabled_, 290.0f, Y(328.0f), 92.0f);
+    toggle(8, "crt effect", crt_effect_enabled_, 290.0f, Y(344.0f), 92.0f);
 #if !defined(_WIN32)
     // macOS's vibrancy behind the title bar. Windows draws its own title bar
     // (title_bar.cpp), with nothing for this to change.
-    toggle(7, "title bar", vibrancy_enabled_, 392.0f, Y(328.0f), 84.0f);
+    toggle(7, "title bar", vibrancy_enabled_, 392.0f, Y(344.0f), 84.0f);
 #endif
 
-    button(3, "select font...", 24.0f, Y(432.0f), 125.0f);
-    toggle(9, "ligatures", ligatures_enabled_, 24.0f, Y(470.0f), 150.0f);
-    toggle(5, "typing animation", animated_typing_, 184.0f, Y(470.0f), 150.0f);
-    toggle(10, "hdr text", hdr_console_enabled_, 344.0f, Y(470.0f), 120.0f);
+    button(3, "select font...", 24.0f, Y(462.0f), 125.0f);
+    toggle(9, "ligatures", ligatures_enabled_, 24.0f, Y(500.0f), 150.0f);
+    toggle(5, "typing animation", animated_typing_, 184.0f, Y(500.0f), 150.0f);
+    toggle(10, "hdr text", hdr_console_enabled_, 344.0f, Y(500.0f), 120.0f);
 
-    toggle(11, "shell integration", shell_integration_enabled_, 24.0f, Y(540.0f), 150.0f);
-    toggle(6, "broadcast input", broadcasting_, 184.0f, Y(540.0f), 150.0f);
+    toggle(11, "shell integration", shell_integration_enabled_, 24.0f, Y(570.0f), 150.0f);
+    toggle(6, "broadcast input", broadcasting_, 184.0f, Y(570.0f), 150.0f);
 
     // 3. UI Sliders
     char exposure_buf[32];
     std::snprintf(exposure_buf, sizeof(exposure_buf), "exposure: %.2f", exposure_);
-    UISlider s_exposure = { 1, exposure_buf, {24.0f, Y(222.0f), 440.0f, 8.0f}, std::clamp(exposure_ / 2.0f, 0.0f, 1.0f), 0.0f, 2.0f };
+    UISlider s_exposure = { 1, exposure_buf, {24.0f, Y(232.0f), 440.0f, 8.0f}, std::clamp(exposure_ / 2.0f, 0.0f, 1.0f), 0.0f, 2.0f };
     sliders_.push_back(s_exposure);
 
     char hue_buf[32];
     std::snprintf(hue_buf, sizeof(hue_buf), "hue shift: %.0f deg", hue_shift_);
-    UISlider s_hue = { 2, hue_buf, {24.0f, Y(260.0f), 440.0f, 8.0f}, std::clamp(hue_shift_ / 360.0f, 0.0f, 1.0f), 0.0f, 360.0f };
+    UISlider s_hue = { 2, hue_buf, {24.0f, Y(276.0f), 440.0f, 8.0f}, std::clamp(hue_shift_ / 360.0f, 0.0f, 1.0f), 0.0f, 360.0f };
     sliders_.push_back(s_hue);
 
     // Frosted glass's roughness, where the fit button is for videos.
-    UISlider s_rough = { 3, roughness_label(glass_roughness_), {24.0f, 186.0f, 250.0f, 8.0f}, glass_roughness_, 0.0f, 1.0f };
+    UISlider s_rough = { 3, roughness_label(glass_roughness_), {24.0f, 190.0f, 250.0f, 8.0f}, glass_roughness_, 0.0f, 1.0f };
     sliders_.push_back(s_rough);
 }
 
@@ -1143,10 +1143,10 @@ void SettingsUI::render() {
         draw_rect_outline(r, colors_.border, 10.0f * scale);
         draw_text(title, 24.0f * scale, text_y(y + 4.0f, 20.0f, scale), colors_.text_secondary);
     };
-    card(100.0f, 186.0f + shift_, "background");
-    card(Y(298.0f), 94.0f, "theme");
-    card(Y(404.0f), 96.0f, "text");
-    card(Y(512.0f), 62.0f, "all windows - not part of the preset");
+    card(100.0f, 202.0f + shift_, "background");
+    card(Y(314.0f), 108.0f, "theme");
+    card(Y(434.0f), 96.0f, "text");
+    card(Y(542.0f), 62.0f, "all windows - not part of the preset");
 
     // 3. Draw Logos in Header Bar
     if (sink_logo_) {
@@ -1208,13 +1208,13 @@ void SettingsUI::render() {
     }
 
     // The text's color: label, swatch (a button), and its hex.
-    draw_text("text color", 24.0f * scale, text_y(Y(362.0f), 28.0f, scale), colors_.text_secondary);
+    draw_text("text color", 24.0f * scale, text_y(Y(380.0f), 28.0f, scale), colors_.text_secondary);
     {
         char hex[8];
         auto byte = [](float v) { return static_cast<int>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
         std::snprintf(hex, sizeof(hex), "#%02x%02x%02x", byte(text_color_.r), byte(text_color_.g), byte(text_color_.b));
         draw_text(std::string(hex) + (text_color_custom_ ? "" : "  (the theme's)"), 146.0f * scale,
-                  text_y(Y(362.0f), 28.0f, scale), colors_.text_primary);
+                  text_y(Y(380.0f), 28.0f, scale), colors_.text_primary);
     }
 
     std::string font_disp = font_path_;
@@ -1225,7 +1225,7 @@ void SettingsUI::render() {
     }
     float font_value_x = 159.0f * scale;
     font_disp = truncate_head(font_disp, value_right_edge - font_value_x);
-    draw_text(font_disp, font_value_x, text_y(Y(432.0f), 28.0f, scale), colors_.text_primary);
+    draw_text(font_disp, font_value_x, text_y(Y(462.0f), 28.0f, scale), colors_.text_primary);
 
     // 4. Draw Buttons (ghost buttons with thin outline borders)
     bool preset_locked = is_builtin(active_preset_);
@@ -1351,7 +1351,7 @@ void SettingsUI::render() {
             }
             shown += "...";
         }
-        draw_text(shown, 24.0f * scale, text_y(Y(578.0f), 22.0f, scale), SDL_FColor{1.0f, 0.55f, 0.45f, 1.0f});
+        draw_text(shown, 24.0f * scale, text_y(Y(608.0f), 22.0f, scale), SDL_FColor{1.0f, 0.55f, 0.45f, 1.0f});
     }
 
     // 5. Draw Sliders. Greyed out, with a note why, for backgrounds they
@@ -1364,10 +1364,10 @@ void SettingsUI::render() {
         // Draw Slider Label
         SDL_FColor label_color = colors_.text_secondary;
         if (!sliders_on) label_color.a *= 0.5f;
-        draw_text(s.label, s.rect.x * scale, (s.rect.y - 18.0f) * scale, label_color);
+        draw_text(s.label, s.rect.x * scale, (s.rect.y - 24.0f) * scale, label_color);
         if (!sliders_on && s.id == 1) {
             const std::string note = "for pool, gel, videos, images and shaders";
-            draw_text(note, (s.rect.x + s.rect.w) * scale - measure_text_width(note), (s.rect.y - 18.0f) * scale,
+            draw_text(note, (s.rect.x + s.rect.w) * scale - measure_text_width(note), (s.rect.y - 24.0f) * scale,
                       label_color);
         }
 
@@ -1664,7 +1664,7 @@ void SettingsUI::open_picker(int tag, const SDL_FColor& color, const SDL_FRect& 
     rgb_to_hsv(color.r, color.g, color.b, picker_.h, picker_.s, picker_.v);
     picker_.x = std::clamp(anchor.x, 16.0f, 484.0f - kPickerW);
     const float below = anchor.y + anchor.h + 4.0f;
-    picker_.y = below + kPickerH <= Y(596.0f) ? below : anchor.y - 4.0f - kPickerH;
+    picker_.y = below + kPickerH <= Y(626.0f) ? below : anchor.y - 4.0f - kPickerH;
 }
 
 void SettingsUI::close_picker() {

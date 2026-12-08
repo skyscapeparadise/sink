@@ -303,7 +303,7 @@ private:
     // everything below moves up by kKindRowH and the window is that much
     // shorter. Y() places something laid out as if the row were there.
     static constexpr float kKindRowH = 36.0f;
-    static constexpr float kWindowH = 602.0f;
+    static constexpr float kWindowH = 632.0f;
     float shift_ = 0.0f;
     float font_scale_ = 0.0f;  // the scale the font was last rasterized at
     bool has_kind_row() const;
