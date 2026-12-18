@@ -19,6 +19,7 @@ FFMPEG_VERSION="8.1.3"
 FFMPEG_SHA256="7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "${SCRIPT_DIR}/host.sh"
 PREFIX="${SCRIPT_DIR}/ffmpeg"
 CACHE_DIR="${SCRIPT_DIR}/.cache"
 BUILD_DIR="${SCRIPT_DIR}/.build"
@@ -35,7 +36,7 @@ fi
 # Keyed on the script's own hash as well as the version, so editing the
 # configure flags below forces a rebuild instead of silently reusing the old one.
 STAMP="${PREFIX}/.sink-ffmpeg-stamp"
-STAMP_VALUE="${FFMPEG_VERSION}-$(shasum -a 256 "$0" | cut -c1-12)"
+STAMP_VALUE="${FFMPEG_VERSION}-${SINK_TARGET}-$(shasum -a 256 "$0" | cut -c1-12)"
 if [ -f "${STAMP}" ] && [ "$(cat "${STAMP}")" = "${STAMP_VALUE}" ]; then
     echo "vendored ffmpeg ${FFMPEG_VERSION} already built at ${PREFIX}"
     echo "(run '$0 --clean' to force a rebuild)"
@@ -92,10 +93,28 @@ cd "${SRC_DIR}"
 # hardware decoding and quietly didn't get it. These are the three codecs it
 # asks VideoToolbox for; the check after the build makes sure they're on.
 #
+# On Linux the hardware decoder is VAAPI (Intel, AMD, and NVIDIA through
+# nvidia-vaapi-driver), for the four codecs GPUs there decode: H.264, HEVC, VP9
+# and AV1. FFmpeg links only libva and libva-drm for it -- the X11 half is off
+# with xlib -- and those two are on every desktop distro under the same names.
+# NVIDIA's own CUDA/NVDEC and VDPAU are [autodetect] like xlib and forced off,
+# so what the build machine happens to have installed can't change the result.
+#
 # Note the bitstream filters: h264/hevc_mp4toannexb and extract_extradata are
 # what let the VideoToolbox hwaccel path work on MP4-contained H.264/HEVC.
 # Without them --disable-everything produces a build that opens files but
 # decodes nothing.
+if [ "${SINK_HOST}" = macos ]; then
+    HW_ARGS=(--enable-videotoolbox)
+    HWACCELS="h264_videotoolbox,hevc_videotoolbox,prores_videotoolbox"
+    HW_API=VIDEOTOOLBOX HW_NAME=VideoToolbox HW_CHECK="H264 HEVC PRORES"
+else
+    HW_ARGS=(--enable-vaapi --disable-vdpau --disable-ffnvcodec --disable-nvdec
+             --disable-cuvid --disable-cuda-llvm --disable-vulkan --disable-libdrm)
+    HWACCELS="h264_vaapi,hevc_vaapi,vp9_vaapi,av1_vaapi"
+    HW_API=VAAPI HW_NAME=VAAPI HW_CHECK="H264 HEVC VP9 AV1"
+fi
+
 echo "configuring (LGPL, decode-only)..."
 ./configure \
     --prefix="${PREFIX}" \
@@ -116,7 +135,7 @@ echo "configuring (LGPL, decode-only)..."
     --disable-libxcb-shm \
     --disable-libxcb-xfixes \
     --disable-libxcb-shape \
-    --enable-videotoolbox \
+    "${HW_ARGS[@]}" \
     --enable-pthreads \
     --disable-everything \
     --enable-decoder=h264,hevc,prores,mpeg4,mpeg2video,mpeg1video,mjpeg,vp8,vp9,av1,theora,rawvideo,qtrle,png \
@@ -124,17 +143,17 @@ echo "configuring (LGPL, decode-only)..."
     --enable-demuxer=mov,matroska,avi,mpegts,mpegps,flv,image2 \
     --enable-protocol=file \
     --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,extract_extradata,vp9_superframe,av1_frame_split,prores_metadata \
-    --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox,prores_videotoolbox
+    --enable-hwaccel="${HWACCELS}"
 
-for hw in H264 HEVC PRORES; do
-    if ! grep -q "^#define CONFIG_${hw}_VIDEOTOOLBOX_HWACCEL 1" config_components.h; then
-        echo "ERROR: the ${hw} VideoToolbox hwaccel is off; videos would decode on the CPU"
+for hw in ${HW_CHECK}; do
+    if ! grep -q "^#define CONFIG_${hw}_${HW_API}_HWACCEL 1" config_components.h; then
+        echo "ERROR: the ${hw} ${HW_NAME} hwaccel is off; videos would decode on the CPU"
         exit 1
     fi
 done
 
 echo "compiling (this takes a few minutes)..."
-make -j"$(sysctl -n hw.ncpu)"
+make -j"$(sink_ncpu)"
 
 echo "installing to ${PREFIX}..."
 rm -rf "${PREFIX}"
@@ -151,7 +170,8 @@ sha256: ${FFMPEG_SHA256}
 
 Built by vendor/build_ffmpeg.sh; see that script for the exact configure line.
 These libraries are dynamically linked, so they can be replaced with a
-modified build by substituting the dylibs in sink.app/Contents/Frameworks/.
+modified build by substituting the shared libraries sink ships with them
+(sink.app/Contents/Frameworks/ on macOS, usr/lib/ in the AppImage).
 EOF
 
 echo "${STAMP_VALUE}" > "${STAMP}"
@@ -177,10 +197,11 @@ int main(void) {
     return bad;
 }
 EOF
-clang "${BUILD_DIR}/licchk.c" -o "${BUILD_DIR}/licchk" \
+"${CC:-cc}" "${BUILD_DIR}/licchk.c" -o "${BUILD_DIR}/licchk" \
     -I"${PREFIX}/include" \
-    "${PREFIX}/lib/libavcodec.dylib" "${PREFIX}/lib/libavformat.dylib" \
-    "${PREFIX}/lib/libavutil.dylib" "${PREFIX}/lib/libswscale.dylib"
+    "$(sink_shlib "${PREFIX}/lib" avcodec)" "$(sink_shlib "${PREFIX}/lib" avformat)" \
+    "$(sink_shlib "${PREFIX}/lib" avutil)" "$(sink_shlib "${PREFIX}/lib" swscale)" \
+    -Wl,-rpath,"${PREFIX}/lib"
 if ! "${BUILD_DIR}/licchk"; then
     echo "ERROR: vendored ffmpeg is not LGPL-2.1. Refusing to continue."
     exit 1
@@ -188,8 +209,8 @@ fi
 
 echo
 echo "verifying no X11 dependency leaked in..."
-X11LEAK="$(otool -L "${PREFIX}/lib/libavcodec.62.dylib" "${PREFIX}/lib/libavutil.60.dylib" \
-    | grep -oE "lib(X11|xcb|Xau|Xdmcp)\.[0-9.]*dylib" | sort -u || true)"
+X11LEAK="$(sink_needed "$(sink_shlib "${PREFIX}/lib" avcodec 62)" "$(sink_shlib "${PREFIX}/lib" avutil 60)" \
+    | grep -oE "lib(X11|xcb|Xau|Xdmcp|va-x11|vdpau|drm)${SINK_SO_RE}" | sort -u || true)"
 if [ -n "${X11LEAK}" ]; then
     echo "ERROR: vendored ffmpeg links X11:"
     echo "${X11LEAK}" | sed 's/^/    /'

@@ -6,10 +6,16 @@ set -e
 
 echo "🔨 Setting up and compiling sink..."
 
-# 0. Choose the SDK and deployment target (see sdk_env.sh for why this is not
-# just whatever xcrun reports). Exports SDKROOT and MACOSX_DEPLOYMENT_TARGET,
-# which the vendored builds below inherit.
-source ./sdk_env.sh
+# 0. On macOS, choose the SDK and deployment target (see sdk_env.sh for why
+# this is not just whatever xcrun reports). Exports SDKROOT and
+# MACOSX_DEPLOYMENT_TARGET, which the vendored builds below inherit. Linux has
+# neither (see docs/linux-port.md); Windows builds through
+# vendor/build_windows_deps.sh (docs/windows-port.md).
+CMAKE_HOST_ARGS=()
+if [ "$(uname -s)" = Darwin ]; then
+    source ./sdk_env.sh
+    CMAKE_HOST_ARGS=(-DCMAKE_OSX_SYSROOT="${SDKROOT}")
+fi
 
 # 1. Build the vendored LGPL decode-only FFmpeg if it isn't there yet.
 # Without this, CMake falls back to Homebrew's ffmpeg, which is GPLv3 and must
@@ -36,7 +42,7 @@ echo "  checking vendored shader compiler (glslang, SPIRV-Cross)..."
 # that most needs reconfiguring, a toolchain that moved under an existing build
 # directory, was the one case that silently did not get it.
 echo "  configuring CMake..."
-cmake -B build -DCMAKE_OSX_SYSROOT="${SDKROOT}"
+cmake -B build ${CMAKE_HOST_ARGS[@]+"${CMAKE_HOST_ARGS[@]}"}
 
 # 3. Compile the project
 echo "  compiling binary..."

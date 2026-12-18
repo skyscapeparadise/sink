@@ -26,6 +26,7 @@ CROSS_VERSION="vulkan-sdk-1.4.357.0"
 CROSS_SHA256="97c910326afdd44d794ce8561326fa675fd1958b27142f03295403044d639639"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "${SCRIPT_DIR}/host.sh"
 PREFIX="${SCRIPT_DIR}/shaderc"
 CACHE_DIR="${SCRIPT_DIR}/.cache"
 BUILD_DIR="${SCRIPT_DIR}/.build"
@@ -38,17 +39,13 @@ if [ "${1:-}" = "--clean" ]; then
 fi
 
 STAMP="${PREFIX}/.sink-shader-compiler-stamp"
-STAMP_VALUE="${GLSLANG_VERSION}-${CROSS_VERSION}-${MACOSX_DEPLOYMENT_TARGET:-unset}-$(shasum -a 256 "$0" | cut -c1-12)"
+STAMP_VALUE="${GLSLANG_VERSION}-${CROSS_VERSION}-${SINK_TARGET}-$(shasum -a 256 "$0" | cut -c1-12)"
 if [ -f "${STAMP}" ] && [ "$(cat "${STAMP}")" = "${STAMP_VALUE}" ]; then
     echo "vendored shader compiler already built at ${PREFIX}"
     exit 0
 fi
 
-if [ -z "${MACOSX_DEPLOYMENT_TARGET:-}" ]; then
-    echo "ERROR: MACOSX_DEPLOYMENT_TARGET is not set. Run via ./build.sh, or"
-    echo "       'source ./sdk_env.sh' first, so the compiler targets the macOS sink supports."
-    exit 1
-fi
+sink_require_target "the compiler"
 
 mkdir -p "${CACHE_DIR}" "${BUILD_DIR}"
 
@@ -78,11 +75,11 @@ rm -rf "${GLSLANG_SRC}"
 fetch "https://github.com/KhronosGroup/glslang/archive/refs/tags/${GLSLANG_VERSION}.tar.gz" \
       "glslang-${GLSLANG_VERSION}.tar.gz" "${GLSLANG_SHA256}"
 
-echo "configuring glslang for macOS ${MACOSX_DEPLOYMENT_TARGET} (no optimizer, no tools)..."
+echo "configuring glslang for ${SINK_TARGET} (no optimizer, no tools)..."
 cmake -S "${GLSLANG_SRC}" -B "${GLSLANG_SRC}/build" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
-    -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET}" \
+    "${SINK_CMAKE_HOST[@]}" \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DBUILD_SHARED_LIBS=OFF \
     -DENABLE_OPT=OFF \
@@ -93,7 +90,7 @@ cmake -S "${GLSLANG_SRC}" -B "${GLSLANG_SRC}/build" \
     -DBUILD_EXTERNAL=OFF > /dev/null
 
 echo "compiling glslang..."
-cmake --build "${GLSLANG_SRC}/build" -j"$(sysctl -n hw.ncpu)" > /dev/null
+cmake --build "${GLSLANG_SRC}/build" -j"$(sink_ncpu)" > /dev/null
 cmake --install "${GLSLANG_SRC}/build" > /dev/null
 cp "${GLSLANG_SRC}/LICENSE.txt" "${PREFIX}/glslang-LICENSE.txt"
 
@@ -105,11 +102,11 @@ fetch "https://github.com/KhronosGroup/SPIRV-Cross/archive/refs/tags/${CROSS_VER
 
 # Only the MSL backend is wanted. (The MSL emitter derives from the GLSL one,
 # so spirv-cross-glsl is still built, as a dependency.)
-echo "configuring SPIRV-Cross for macOS ${MACOSX_DEPLOYMENT_TARGET} (MSL only)..."
+echo "configuring SPIRV-Cross for ${SINK_TARGET} (MSL only)..."
 cmake -S "${CROSS_SRC}" -B "${CROSS_SRC}/build" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
-    -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET}" \
+    "${SINK_CMAKE_HOST[@]}" \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DSPIRV_CROSS_SHARED=OFF \
     -DSPIRV_CROSS_STATIC=ON \
@@ -122,7 +119,7 @@ cmake -S "${CROSS_SRC}" -B "${CROSS_SRC}/build" \
     -DSPIRV_CROSS_ENABLE_UTIL=OFF > /dev/null
 
 echo "compiling SPIRV-Cross..."
-cmake --build "${CROSS_SRC}/build" -j"$(sysctl -n hw.ncpu)" > /dev/null
+cmake --build "${CROSS_SRC}/build" -j"$(sink_ncpu)" > /dev/null
 cmake --install "${CROSS_SRC}/build" > /dev/null
 cp "${CROSS_SRC}/LICENSE" "${PREFIX}/SPIRV-Cross-LICENSE"
 
@@ -192,10 +189,20 @@ CROSS_LIBS=""
 for lib in spirv-cross-msl spirv-cross-glsl spirv-cross-core; do
     [ -f "${PREFIX}/lib/lib${lib}.a" ] && CROSS_LIBS="${CROSS_LIBS} -l${lib}"
 done
+CHK_FLAGS=()
+if [ "${SINK_HOST}" = macos ]; then
+    CHK_FLAGS=(-mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET}")
+fi
+# GNU ld resolves static libraries in one pass, left to right, and glslang's
+# reference each other, so on Linux they go in a group.
+GROUP_START="" GROUP_END=""
+if [ "${SINK_HOST}" = linux ]; then
+    GROUP_START="-Wl,--start-group" GROUP_END="-Wl,--end-group -lpthread"
+fi
 c++ -std=c++17 "${BUILD_DIR}/shaderchk.cpp" -o "${BUILD_DIR}/shaderchk" \
-    -mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET}" \
+    ${CHK_FLAGS[@]+"${CHK_FLAGS[@]}"} \
     -I"${PREFIX}/include" -I"${PREFIX}/include/spirv_cross" \
-    -L"${PREFIX}/lib" ${GLSLANG_LIBS} ${CROSS_LIBS}
+    -L"${PREFIX}/lib" ${GROUP_START} ${GLSLANG_LIBS} ${CROSS_LIBS} ${GROUP_END}
 if ! "${BUILD_DIR}/shaderchk"; then
     echo "ERROR: the vendored shader compiler doesn't work end to end."
     exit 1

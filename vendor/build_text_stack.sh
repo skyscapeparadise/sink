@@ -23,7 +23,7 @@
 # brotli (WOFF2 web fonts, which sink never loads) or its own HarfBuzz.
 #
 # All four libraries go into one prefix, so they are siblings and find each
-# other through @loader_path. SDL3_ttf links the vendored SDL3
+# other through @loader_path ($ORIGIN on Linux). SDL3_ttf links the vendored SDL3
 # (build_sdl3.sh), which must be built first.
 #
 # Output: vendor/textstack. Picked up by CMakeLists.txt.
@@ -45,6 +45,7 @@ TTF_VERSION="3.2.2"
 TTF_SHA256="63547d58d0185c833213885b635a2c0548201cc8f301e6587c0be1a67e1e045d"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "${SCRIPT_DIR}/host.sh"
 SDL3_PREFIX="${SCRIPT_DIR}/sdl3"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # One shared prefix on purpose. HarfBuzz installs with an install_name of
@@ -65,18 +66,14 @@ if [ "${1:-}" = "--clean" ]; then
 fi
 
 STAMP="${TTF_PREFIX}/.sink-text-stack-stamp"
-STAMP_VALUE="${PNG_VERSION}-${FT_VERSION}-${HB_VERSION}-${TTF_VERSION}-${MACOSX_DEPLOYMENT_TARGET:-unset}-$(shasum -a 256 "$0" | cut -c1-12)"
+STAMP_VALUE="${PNG_VERSION}-${FT_VERSION}-${HB_VERSION}-${TTF_VERSION}-${SINK_TARGET}-$(shasum -a 256 "$0" | cut -c1-12)"
 if [ -f "${STAMP}" ] && [ "$(cat "${STAMP}")" = "${STAMP_VALUE}" ]; then
     echo "vendored text stack already built (libpng ${PNG_VERSION}, freetype ${FT_VERSION}, harfbuzz ${HB_VERSION}, SDL3_ttf ${TTF_VERSION})"
     echo "(run '$0 --clean' to force a rebuild)"
     exit 0
 fi
 
-if [ -z "${MACOSX_DEPLOYMENT_TARGET:-}" ]; then
-    echo "ERROR: MACOSX_DEPLOYMENT_TARGET is not set. Run via ./build.sh, or"
-    echo "       'source ./sdk_env.sh' first."
-    exit 1
-fi
+sink_require_target "the text stack"
 if [ ! -f "${SDL3_PREFIX}/lib/cmake/SDL3/SDL3Config.cmake" ]; then
     echo "ERROR: vendored SDL3 not found. Run vendor/build_sdl3.sh first."
     exit 1
@@ -111,6 +108,14 @@ fetch "https://github.com/libsdl-org/SDL_ttf/releases/download/release-${TTF_VER
 
 rm -rf "${PREFIX}"
 
+# On Linux, FreeType would find the system's bzip2 (for .pcf.bz2 bitmap fonts,
+# which sink never loads) and link libbz2.so.1.0 -- a name Debian has and
+# Fedora doesn't, which an AppImage can't carry over. Off there.
+FT_HOST_ARGS=()
+if [ "${SINK_HOST}" = linux ]; then
+    FT_HOST_ARGS=(-DFT_DISABLE_BZIP2=ON)
+fi
+
 # ------------------------------------------------------------------ libpng
 PNG_SRC="${BUILD_DIR}/libpng-${PNG_VERSION}"
 echo "extracting libpng..."
@@ -121,7 +126,7 @@ echo "configuring libpng (shared library only, system zlib)..."
 cmake -S "${PNG_SRC}" -B "${PNG_SRC}/build" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
-    -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET}" \
+    "${SINK_CMAKE_HOST[@]}" \
     -DPNG_SHARED=ON \
     -DPNG_STATIC=OFF \
     -DPNG_FRAMEWORK=OFF \
@@ -129,7 +134,7 @@ cmake -S "${PNG_SRC}" -B "${PNG_SRC}/build" \
     -DPNG_TOOLS=OFF
 
 echo "compiling libpng..."
-cmake --build "${PNG_SRC}/build" -j"$(sysctl -n hw.ncpu)"
+cmake --build "${PNG_SRC}/build" -j"$(sink_ncpu)"
 cmake --install "${PNG_SRC}/build"
 cp "${PNG_SRC}/LICENSE" "${PREFIX}/libpng-LICENSE"
 
@@ -148,16 +153,17 @@ cmake -S "${FT_SRC}" -B "${FT_SRC}/build" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
     -DCMAKE_PREFIX_PATH="${PREFIX}" \
-    -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET}" \
+    "${SINK_CMAKE_HOST[@]}" \
     -DBUILD_SHARED_LIBS=ON \
     -DFT_REQUIRE_PNG=ON \
     -DFT_REQUIRE_ZLIB=ON \
     -DFT_DISABLE_BROTLI=ON \
+    ${FT_HOST_ARGS[@]+"${FT_HOST_ARGS[@]}"} \
     -DFT_DISABLE_HARFBUZZ=ON \
     -DFT_DISABLE_HVF=ON
 
 echo "compiling freetype..."
-cmake --build "${FT_SRC}/build" -j"$(sysctl -n hw.ncpu)"
+cmake --build "${FT_SRC}/build" -j"$(sink_ncpu)"
 cmake --install "${FT_SRC}/build"
 cp "${FT_SRC}/LICENSE.TXT" "${PREFIX}/FreeType-LICENSE.txt"
 
@@ -172,7 +178,7 @@ cmake -S "${HB_SRC}" -B "${HB_SRC}/build" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="${HB_PREFIX}" \
     -DCMAKE_PREFIX_PATH="${PREFIX}" \
-    -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET}" \
+    "${SINK_CMAKE_HOST[@]}" \
     -DBUILD_SHARED_LIBS=ON \
     -DHB_HAVE_FREETYPE=ON \
     -DHB_HAVE_GLIB=OFF \
@@ -188,7 +194,7 @@ cmake -S "${HB_SRC}" -B "${HB_SRC}/build" \
     -DHB_BUILD_GPU=OFF
 
 echo "compiling harfbuzz..."
-cmake --build "${HB_SRC}/build" -j"$(sysctl -n hw.ncpu)"
+cmake --build "${HB_SRC}/build" -j"$(sink_ncpu)"
 cmake --install "${HB_SRC}/build"
 cp "${HB_SRC}/COPYING" "${HB_PREFIX}/COPYING" 2>/dev/null || true
 
@@ -204,7 +210,7 @@ cmake -S "${TTF_SRC}" -B "${TTF_SRC}/build" \
     -DCMAKE_INSTALL_PREFIX="${TTF_PREFIX}" \
     -DCMAKE_PREFIX_PATH="${PREFIX};${SDL3_PREFIX}" \
     -DSDL3_DIR="${SDL3_PREFIX}/lib/cmake/SDL3" \
-    -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET}" \
+    "${SINK_CMAKE_HOST[@]}" \
     -DBUILD_SHARED_LIBS=ON \
     -DSDLTTF_VENDORED=OFF \
     -DSDLTTF_HARFBUZZ=ON \
@@ -213,7 +219,7 @@ cmake -S "${TTF_SRC}" -B "${TTF_SRC}/build" \
     -DSDLTTF_INSTALL=ON
 
 echo "compiling SDL3_ttf..."
-cmake --build "${TTF_SRC}/build" -j"$(sysctl -n hw.ncpu)"
+cmake --build "${TTF_SRC}/build" -j"$(sink_ncpu)"
 cmake --install "${TTF_SRC}/build"
 
 # CMake strips build-tree rpaths on install, leaving @rpath load commands
@@ -221,15 +227,18 @@ cmake --install "${TTF_SRC}/build"
 # rpath to satisfy them. They are all siblings in ${PREFIX}/lib, so
 # @loader_path is all that is needed. SDL3 itself is found through the
 # executable's rpath, as in the app bundle.
-for lib in "${PREFIX}"/lib/libSDL3_ttf.0.dylib "${PREFIX}"/lib/libharfbuzz.dylib "${PREFIX}"/lib/libfreetype.6.dylib; do
-    install_name_tool -add_rpath "@loader_path" "$(cd "$(dirname "${lib}")" && pwd)/$(basename "$(readlink -f "${lib}")")" 2>/dev/null || true
-    codesign --force --sign - "$(readlink -f "${lib}")" 2>/dev/null || true
-done
+# (On Linux, SINK_CMAKE_HOST installed them with a $ORIGIN RUNPATH instead.)
+if [ "${SINK_HOST}" = macos ]; then
+    for lib in "${PREFIX}"/lib/libSDL3_ttf.0.dylib "${PREFIX}"/lib/libharfbuzz.dylib "${PREFIX}"/lib/libfreetype.6.dylib; do
+        install_name_tool -add_rpath "@loader_path" "$(cd "$(dirname "${lib}")" && pwd)/$(basename "$(readlink -f "${lib}")")" 2>/dev/null || true
+        codesign --force --sign - "$(readlink -f "${lib}")" 2>/dev/null || true
+    done
+fi
 cp "${TTF_SRC}/LICENSE.txt" "${TTF_PREFIX}/LICENSE.txt" 2>/dev/null || true
 
 # -------------------------------------------------------------- assertions
-HB_LIB="${HB_PREFIX}/lib/libharfbuzz.dylib"
-TTF_LIB="${TTF_PREFIX}/lib/libSDL3_ttf.0.dylib"
+HB_LIB="$(sink_shlib "${HB_PREFIX}/lib" harfbuzz)"
+TTF_LIB="$(sink_shlib "${TTF_PREFIX}/lib" SDL3_ttf 0)"
 
 echo
 echo "verifying glib/graphite2 are gone..."
@@ -241,8 +250,8 @@ for f in "${HB_LIB}" "${TTF_LIB}"; do
         exit 1
     fi
 done
-LEAK="$(otool -L "${HB_LIB}" "${TTF_LIB}" \
-    | grep -oE "lib(glib-2\.0|gobject-2\.0|pcre2-8|intl|graphite2|icuuc)\.[0-9.]*dylib" | sort -u || true)"
+LEAK="$(sink_needed "${HB_LIB}" "${TTF_LIB}" \
+    | grep -oE "lib(glib-2\.0|gobject-2\.0|pcre2-8|intl|graphite2|icuuc)${SINK_SO_RE}" | sort -u || true)"
 if [ -n "${LEAK}" ]; then
     echo "ERROR: the vendored text stack still links:"
     echo "${LEAK}" | sed 's/^/    /'
@@ -336,7 +345,7 @@ int main(int argc, char **argv) {
     return check_unicode() | check_ascii(face) | check_gsub(face);
 }
 EOF
-clang "${BUILD_DIR}/shapechk.c" -o "${BUILD_DIR}/shapechk" \
+"${CC:-cc}" "${BUILD_DIR}/shapechk.c" -o "${BUILD_DIR}/shapechk" \
     -I"${HB_PREFIX}/include/harfbuzz" \
     "${HB_LIB}" -Wl,-rpath,"${HB_PREFIX}/lib"
 if ! "${BUILD_DIR}/shapechk" "${REPO_ROOT}/fonts/MonaspaceNeon-Regular.otf"; then
@@ -360,28 +369,17 @@ int main(int argc, char **argv) {
     return 0;
 }
 EOF
-clang "${BUILD_DIR}/loadchk.c" -o "${BUILD_DIR}/loadchk" -Wl,-rpath,"${SDL3_PREFIX}/lib"
-if ! "${BUILD_DIR}/loadchk" "${TTF_PREFIX}/lib/libSDL3_ttf.0.dylib"; then
+"${CC:-cc}" "${BUILD_DIR}/loadchk.c" -o "${BUILD_DIR}/loadchk" -Wl,-rpath,"${SDL3_PREFIX}/lib" -ldl
+if ! "${BUILD_DIR}/loadchk" "${TTF_LIB}"; then
     echo "ERROR: vendored SDL3_ttf cannot be loaded. Refusing to continue."
     exit 1
 fi
 
-# Nothing from Homebrew, and nothing newer than the macOS sink supports.
+# Nothing from Homebrew (or /usr/lib), and nothing newer than the macOS sink
+# supports.
 echo
-echo "verifying every library is self-built and targets macOS ${MACOSX_DEPLOYMENT_TARGET}..."
-for f in "${PREFIX}"/lib/*.dylib; do
-    [ -L "${f}" ] && continue
-    if otool -L "${f}" | tail -n +2 | grep -q "/opt/homebrew"; then
-        echo "ERROR: ${f} links a Homebrew library:"
-        otool -L "${f}" | grep "/opt/homebrew" | sed 's/^/    /'
-        exit 1
-    fi
-    minos="$(otool -l "${f}" | awk '/LC_BUILD_VERSION/{f=1} f && /minos/{print $2; exit}')"
-    if [ "${minos}" != "${MACOSX_DEPLOYMENT_TARGET}" ]; then
-        echo "ERROR: ${f} targets macOS ${minos}, not ${MACOSX_DEPLOYMENT_TARGET}"
-        exit 1
-    fi
-done
+echo "verifying every library is self-built for ${SINK_TARGET}..."
+sink_check_self_built "${PREFIX}"
 echo "  clean"
 
 echo "${STAMP_VALUE}" > "${STAMP}"

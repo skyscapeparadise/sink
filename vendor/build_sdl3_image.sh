@@ -26,6 +26,7 @@ SDLIMAGE_VERSION="3.4.4"
 SDLIMAGE_SHA256="29751304a13d25ac513f24305fa25b06a6edd9607718c90129b8350d35fc5573"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "${SCRIPT_DIR}/host.sh"
 PREFIX="${SCRIPT_DIR}/sdl3_image"
 SDL3_PREFIX="${SCRIPT_DIR}/sdl3"
 CACHE_DIR="${SCRIPT_DIR}/.cache"
@@ -40,7 +41,7 @@ if [ "${1:-}" = "--clean" ]; then
 fi
 
 STAMP="${PREFIX}/.sink-sdl3-image-stamp"
-STAMP_VALUE="${SDLIMAGE_VERSION}-${MACOSX_DEPLOYMENT_TARGET:-unset}-$(shasum -a 256 "$0" | cut -c1-12)"
+STAMP_VALUE="${SDLIMAGE_VERSION}-${SINK_TARGET}-$(shasum -a 256 "$0" | cut -c1-12)"
 if [ -f "${STAMP}" ] && [ "$(cat "${STAMP}")" = "${STAMP_VALUE}" ]; then
     echo "vendored SDL3_image ${SDLIMAGE_VERSION} already built at ${PREFIX}"
     echo "(run '$0 --clean' to force a rebuild)"
@@ -85,6 +86,7 @@ cmake -S "${SRC_DIR}" -B "${SRC_DIR}/build" \
     -DSDL3_DIR="${SDL3_PREFIX}/lib/cmake/SDL3" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
+    "${SINK_CMAKE_HOST[@]}" \
     -DBUILD_SHARED_LIBS=ON \
     -DSDLIMAGE_SAMPLES=OFF \
     -DSDLIMAGE_TESTS=OFF \
@@ -99,7 +101,7 @@ cmake -S "${SRC_DIR}" -B "${SRC_DIR}/build" \
     -DSDLIMAGE_JPG=ON
 
 echo "compiling..."
-cmake --build "${SRC_DIR}/build" -j"$(sysctl -n hw.ncpu)"
+cmake --build "${SRC_DIR}/build" -j"$(sink_ncpu)"
 
 echo "installing to ${PREFIX}..."
 rm -rf "${PREFIX}"
@@ -112,8 +114,9 @@ echo "${STAMP_VALUE}" > "${STAMP}"
 # survived rather than discovering it in the app bundle later.
 echo
 echo "verifying no heavy image dependencies leaked in..."
-LEAKED="$(otool -L "${PREFIX}/lib/libSDL3_image.0.dylib" \
-    | grep -oE "lib(avif|aom|jxl|hwy|brotli[a-z]*|lcms2|tiff|lzma|zstd|webp[a-z]*|sharpyuv|png16|jpeg)\.[0-9.]*dylib" \
+IMAGE_LIB="$(sink_shlib "${PREFIX}/lib" SDL3_image 0)"
+LEAKED="$(sink_needed "${IMAGE_LIB}" \
+    | grep -oE "lib(avif|aom|jxl|hwy|brotli[a-z]*|lcms2|tiff|lzma|zstd|webp[a-z]*|sharpyuv|png16|jpeg)${SINK_SO_RE}" \
     | sort -u || true)"
 if [ -n "${LEAKED}" ]; then
     echo "ERROR: libSDL3_image still links:"
@@ -121,9 +124,11 @@ if [ -n "${LEAKED}" ]; then
     exit 1
 fi
 echo "  clean -- links only SDL3 and system libraries"
-if otool -L "${PREFIX}/lib/libSDL3_image.0.dylib" | tail -n +2 | grep -q "/opt/homebrew"; then
-    echo "ERROR: libSDL3_image links Homebrew's SDL3 rather than vendor/sdl3"
-    exit 1
+if [ "${SINK_HOST}" = macos ]; then
+    if otool -L "${IMAGE_LIB}" | tail -n +2 | grep -q "/opt/homebrew"; then
+        echo "ERROR: libSDL3_image links Homebrew's SDL3 rather than vendor/sdl3"
+        exit 1
+    fi
 fi
 
 echo
