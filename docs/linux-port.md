@@ -85,8 +85,8 @@ Done:
       flags, links through `SDL_OpenURL` (http/https/mailto only, as
       elsewhere; xdg-open is exec'd, never run through a shell), full screen
       and maximize, and resources from `resources/` beside the binary or
-      `../share/sink/` in an install. Menus, tabs, backdrops, the badge and
-      printing are no-ops for now.
+      `../share/sink/` in an install. Menus and the badge are no-ops for
+      now; tabs, backdrops and printing came later (below).
 - [x] **Video on VAAPI:** `video_engine.cpp` asks for VAAPI on Linux, for
       the same four codecs as Windows (no ProRes in hardware). The pool video
       decodes on the GPU.
@@ -202,6 +202,22 @@ Done:
       backdrop, so a hidden tab's Settings change doesn't take over the
       window. Checked with `WAYLAND_DEBUG`: the blur requested and released,
       ARGB buffers, no protocol errors; X11's property set.
+- [x] **Printing** (`print_linux.cpp`): the desktop's own print dialog,
+      through xdg-desktop-portal's Print (`PreparePrint`, then `Print` with
+      the token it gives back), so it's KDE's dialog on KDE and GNOME's on
+      GNOME, and works the same in a sandbox. The text is set as a PDF of
+      the paper and orientation chosen there, by Pango and Cairo, laid out
+      as on Windows: 10pt monospace, one-inch margins, tabs to every eighth
+      column, long lines wrapped, CJK and symbols from fontconfig's
+      fallbacks. libdbus, Pango and Cairo are opened with `dlopen` (only
+      libdbus's headers are needed to build). It runs on a thread of its
+      own, since the dialog is modal for as long as it's open. With no
+      portal, the PDF opens in the default viewer to print from there.
+      Checked: the PDFs (A4, landscape Letter, wrapping, pages, an
+      unwritable path), and the whole exchange against a stand-in portal on
+      a private session bus, printing and cancelled. The real dialog wants a
+      look by hand. It has no parent window (the portal needs xdg-foreign
+      for that on Wayland), so it opens on its own rather than over sink.
 - [x] Unit tests: all pass.
 
 Next, roughly in order:
@@ -212,16 +228,29 @@ Next, roughly in order:
    for a tab to draw), keeping the frame, hit-testing and swapchain. Needs a
    Windows build and test. Then New Tab with Shell from `/etc/shells` on
    Linux.
-6. **HDR:** through SDL on Wayland compositors that support
-    `wp_color_management_v1` (KDE 6.x, recent GNOME).
-7. **Printing:** text through CUPS, or a PDF to `xdg-open`.
-8. **Packaging:** the AppImage (with AppImageUpdate/zsync for updates, in
+6. **HDR:** the code is shared and the pieces are there. With HDR text on,
+    the renderer gets a 16-bit float swapchain (`R16G16B16A16_FLOAT`,
+    Vulkan's extended linear sRGB, tagged by NVIDIA's driver as
+    Windows-scRGB for KWin's `wp_color_manager_v1`), with HDR on or off,
+    and SDL reports the window's HDR state and headroom. On the RTX 3080's
+    display KDE gives a peak of 344 nits against an SDR white of 343, so
+    there's no headroom to see brighter-than-white text there. Measured
+    from screen captures of sink full screen on KDE (Wayland): with HDR
+    text on, the background is as without it, but the brightest pixels
+    (white text, the cursor) stop at #a7a7a7, 80/203 of white, with HDR on
+    or off; on X11 they're white. Not understood yet: making SDL's SDR
+    white 203/80 on Wayland (as the protocol suggests for Windows-scRGB)
+    brightened the background instead and left the cap, so it was taken
+    back out. Wants a look by eye on KDE and a display with real headroom,
+    and an HDR video (none in the repository; sink's FFmpeg can't encode
+    one).
+7. **Packaging:** the AppImage (with AppImageUpdate/zsync for updates, in
     place of Sparkle) and the `rainsink` PKGBUILD for the AUR. Sparkle and
     WinSparkle don't apply; AUR users update through their package manager.
     Both ship the license texts `releases/package.sh` copies, plus lcms2's
     (MIT, `vendor/lcms2/LICENSE`), which only Linux bundles; the README's
     list of bundled libraries wants lcms2 then too.
-9. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
+8. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
 
 ## Open problems
 

@@ -396,7 +396,12 @@ elseif(WIN32)
     list(APPEND SOURCES ${CMAKE_BINARY_DIR}/generated/sink.rc windows/sink.manifest)
 else()
     # The same interface again, for Linux (docs/linux-port.md).
-    list(APPEND SOURCES src/platform_linux.cpp src/win_frame_linux.cpp src/blur_linux.cpp src/title_bar.cpp)
+    list(APPEND SOURCES src/platform_linux.cpp src/win_frame_linux.cpp src/blur_linux.cpp src/print_linux.cpp
+        src/title_bar.cpp)
+    # libdbus's headers only: the library itself is opened at run time
+    # (print_linux.cpp), so a system without it still runs sink.
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(SINK_DBUS REQUIRED dbus-1)
 endif()
 
 if(SINK_HAVE_FFMPEG)
@@ -405,6 +410,9 @@ add_executable(sink ${SOURCES})
 target_include_directories(sink PRIVATE ${CMAKE_BINARY_DIR}/generated)
 
 target_include_directories(sink PRIVATE src vendor/tomlplusplus)
+if(SINK_DBUS_INCLUDE_DIRS)
+    target_include_directories(sink SYSTEM PRIVATE ${SINK_DBUS_INCLUDE_DIRS})
+endif()
 
 target_link_libraries(sink PRIVATE
     sink_shader_compiler

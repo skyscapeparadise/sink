@@ -5,12 +5,14 @@
 // bindings); links open through SDL_OpenURL (xdg-open, exec'd directly, never
 // through a shell); full screen and zoom go through SDL; resources are found
 // beside the binary in a build, or in share/sink in an install or the
-// AppImage. Frosted glass asks the desktop for a blur (blur_linux.cpp). The
-// menus, the Dock badge and printing are no-ops until the steps in
-// docs/linux-port.md that bring them; tabs and the title bar are main.cpp's
-// and title_bar.cpp's.
+// AppImage. Frosted glass asks the desktop for a blur (blur_linux.cpp), and
+// printing goes through the desktop's print dialog (print_linux.cpp). The
+// menus are to come (sink's own, behind the title bar's ☰) and the Dock badge
+// has no Linux counterpart; tabs and the title bar are main.cpp's and
+// title_bar.cpp's.
 
 #include "macos_menu.h"
+#include "print_linux.hpp"
 #include "win_frame.hpp"
 
 #include <unistd.h>
@@ -94,8 +96,10 @@ void set_macos_window_backdrop(SDL_Window* window, int backdrop, float roughness
 // Linux has no standard dock badge.
 void set_dock_badge(const char*) {}
 
-// Printing to come (docs/linux-port.md, "Printing").
-void trigger_print_dialog(const char*) {}
+// The desktop's print dialog, on its own thread (print_linux.cpp).
+void trigger_print_dialog(const char* text_utf8) {
+    if (text_utf8 && *text_utf8) print_linux::print(text_utf8);
+}
 
 // Same rule as macOS and Windows: only http, https and mailto, never through a
 // shell. SDL_OpenURL execs xdg-open with the URL as one argument.
