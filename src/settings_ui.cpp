@@ -9,23 +9,25 @@
 #include <SDL3_image/SDL_image.h>
 
 #include "macos_menu.h"  // platform_win.cpp on Windows, platform_linux.cpp on Linux
+#include "own_title_bar.hpp"
+#include "sdl_pixels.hpp"
 #if defined(_WIN32)
 #include "win_frame.hpp"
 #endif
 
 // Settings lays itself out in points and draws at the display's scale. SDL
-// works in points on macOS, but in pixels on Windows -- window sizes and mouse
-// positions both -- so there the size goes out multiplied by the scale and
-// the pointer comes back divided by it (process_event). On macOS this is
-// SDL_SetWindowSize as it always was.
+// works in points on macOS and Wayland, but in pixels on Windows and X11 --
+// window sizes and mouse positions both (sdl_pixels.hpp) -- so there the size
+// goes out multiplied by the scale and the pointer comes back divided by it
+// (process_event). Elsewhere this is SDL_SetWindowSize as it always was.
 static void set_window_size_pts(SDL_Window* window, float w, float h) {
-#if defined(_WIN32)
-    float s = SDL_GetWindowDisplayScale(window);
-    if (s <= 0.0f) s = 1.0f;
-    SDL_SetWindowSize(window, static_cast<int>(std::lround(w * s)), static_cast<int>(std::lround(h * s)));
-#else
-    SDL_SetWindowSize(window, static_cast<int>(w), static_cast<int>(h));
-#endif
+    if (sdl_works_in_pixels()) {
+        float s = SDL_GetWindowDisplayScale(window);
+        if (s <= 0.0f) s = 1.0f;
+        SDL_SetWindowSize(window, static_cast<int>(std::lround(w * s)), static_cast<int>(std::lround(h * s)));
+    } else {
+        SDL_SetWindowSize(window, static_cast<int>(w), static_cast<int>(h));
+    }
 }
 
 // Static callbacks for file dialogs.
@@ -101,8 +103,8 @@ bool SettingsUI::open(SDL_Window* parent_window) {
         std::cerr << "Failed to create Settings window: " << SDL_GetError() << std::endl;
         return false;
     }
-#if defined(_WIN32)
     set_window_size_pts(window_, 500.0f, kWindowH + (has_kind_row() ? 0.0f : -kKindRowH));
+#if defined(_WIN32)
     win_frame::use_standard_frame(window_);
     SDL_ShowWindow(window_);
 #endif
@@ -745,9 +747,9 @@ void SettingsUI::init_layout() {
     button(TEXT_RESET, "use theme's color", 324.0f, Y(380.0f), 152.0f);
     // Beside the theme button, level with it, rather than a row of their own.
     toggle(8, "crt effect", crt_effect_enabled_, 290.0f, Y(344.0f), 92.0f);
-#if !defined(_WIN32)
-    // macOS's vibrancy behind the title bar. Windows draws its own title bar
-    // (title_bar.cpp), with nothing for this to change.
+#if !defined(SINK_OWN_TITLE_BAR)
+    // macOS's vibrancy behind the title bar. Windows and Linux draw their own
+    // title bar (title_bar.cpp), with nothing for this to change.
     toggle(7, "title bar", vibrancy_enabled_, 392.0f, Y(344.0f), 84.0f);
 #endif
 
@@ -804,11 +806,10 @@ void SettingsUI::update_slider_value(int slider_id, float mouse_x) {
 void SettingsUI::process_event(const SDL_Event& sdl_event) {
     if (!window_) return;
 
-#if defined(_WIN32)
     // Pointer positions from SDL's pixels into the points Settings works in
-    // (see set_window_size_pts). Only this window's events.
+    // (see set_window_size_pts), on Windows and X11. Only this window's events.
     SDL_Event event = sdl_event;
-    if (SDL_GetWindowFromEvent(&event) == window_) {
+    if (sdl_works_in_pixels() && SDL_GetWindowFromEvent(&event) == window_) {
         float s = SDL_GetWindowDisplayScale(window_);
         if (s <= 0.0f) s = 1.0f;
         switch (event.type) {
@@ -826,9 +827,6 @@ void SettingsUI::process_event(const SDL_Event& sdl_event) {
             break;
         }
     }
-#else
-    const SDL_Event& event = sdl_event;
-#endif
 
     Uint32 our_win_id = SDL_GetWindowID(window_);
     if (picker_.open && picker_event(event)) return;

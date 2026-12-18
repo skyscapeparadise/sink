@@ -1,4 +1,5 @@
 #include "crt_shader.hpp"
+#include "sdl_pixels.hpp"
 #include "gpu_shader.hpp"
 #include <iostream>
 #include <cstring>
@@ -388,12 +389,8 @@ void CrtShaderEffect::end_scene(SDL_Renderer* renderer) {
     SDL_SetRenderTarget(renderer, saved_target_);
 
     SDL_Window* window = SDL_GetRenderWindow(renderer);
-#if defined(_WIN32)
-    // Pixels per point: Windows' scale, as main.cpp's window_pixel_density().
-    const float density = window ? SDL_GetWindowDisplayScale(window) : 1.0f;
-#else
-    const float density = window ? SDL_GetWindowPixelDensity(window) : 1.0f;
-#endif
+    // Pixels per point, as main.cpp's window_pixel_density().
+    const float density = pixels_per_point(window);
     // SDR white only the GLSL shader reads: on a Mac it's 1.
     struct { float w, h, linear_mode, scale, sdr_white; } uniforms = {
         static_cast<float>(intermediate_w_),

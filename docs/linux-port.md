@@ -105,7 +105,7 @@ Done:
       API can't import external memory, so it isn't worth it now.
 - [x] **First light** on KDE Plasma (Wayland): the shell at the prompt over
       the pool video, and `sinkdemo`, as on macOS. The desktop's own title
-      bar, for now. X11 not tried yet.
+      bar, for now. X11 since (see Scaling).
 - [x] **sink's title bar on Linux** (`src/win_frame_linux.cpp`), the
       title bar and menu code from Windows (`title_bar.cpp`) now shared
       through `SINK_OWN_TITLE_BAR` (`src/own_title_bar.hpp`). The window is
@@ -175,6 +175,18 @@ Done:
       and 8, a P3 profile), a JPEG with an EXIF block spliced in, and
       broken input, under AddressSanitizer. HEIC, WebP, AVIF, JPEG XL and
       TIFF need decoders sink doesn't bring yet.
+- [x] **Scaling** (`sdl_pixels.hpp`): points are the same as on macOS
+      everywhere. On Wayland SDL works in points and gets the fractional
+      scale from the compositor (`wp_fractional_scale_v1`), as on macOS. On
+      X11 it works in pixels, as on Windows, with the scale from `Xft.dpi`,
+      which KDE and GNOME set for X11 programs when they scale the desktop
+      themselves; there sink converts sizes, the pointer and events, by the
+      same code as Windows, switched at run time by SDL's video driver. On
+      X11 the border has to come off before the window is sized, or it goes
+      back to its first size. Checked on KDE at 1.25 (4K): a 1000x480 window
+      is 1250x600 pixels on Wayland and X11 alike, and a frame read back is
+      the same on both. Moving between displays of different scales is the
+      per-frame check macOS and Windows already have.
 - [x] Unit tests: all pass.
 
 Next, roughly in order:
@@ -185,21 +197,19 @@ Next, roughly in order:
    for a tab to draw), keeping the frame, hit-testing and swapchain. Needs a
    Windows build and test. Then New Tab with Shell from `/etc/shells` on
    Linux.
-6. **Scaling:** Wayland fractional scaling and X11 `Xft.dpi`, with points kept
-    the same as on macOS.
-7. **Transparency:** clear glass through the Vulkan swapchain's alpha;
+6. **Transparency:** clear glass through the Vulkan swapchain's alpha;
     frosted glass on KDE through `org_kde_kwin_blur`. Other compositors get
     clear glass.
-8. **HDR:** through SDL on Wayland compositors that support
+7. **HDR:** through SDL on Wayland compositors that support
     `wp_color_management_v1` (KDE 6.x, recent GNOME).
-9. **Printing:** text through CUPS, or a PDF to `xdg-open`.
-10. **Packaging:** the AppImage (with AppImageUpdate/zsync for updates, in
+8. **Printing:** text through CUPS, or a PDF to `xdg-open`.
+9. **Packaging:** the AppImage (with AppImageUpdate/zsync for updates, in
     place of Sparkle) and the `rainsink` PKGBUILD for the AUR. Sparkle and
     WinSparkle don't apply; AUR users update through their package manager.
     Both ship the license texts `releases/package.sh` copies, plus lcms2's
     (MIT, `vendor/lcms2/LICENSE`), which only Linux bundles; the README's
     list of bundled libraries wants lcms2 then too.
-11. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
+10. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
 
 ## Open problems
 

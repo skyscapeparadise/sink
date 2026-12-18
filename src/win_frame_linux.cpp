@@ -14,6 +14,7 @@
 // win_frame.hpp asks of every platform, for a window that's its own only tab.
 
 #include "win_frame.hpp"
+#include "sdl_pixels.hpp"
 
 #if defined(__linux__)
 
@@ -57,18 +58,21 @@ Caption caption_at(const Frame& f, float x, float y) {
 }
 
 // SDL asks on every pointer move; the answer for where the pointer is now
-// decides what a left press there does. Coordinates are the window's own,
-// in points on Wayland, as set_layout's are.
+// decides what a left press there does. Coordinates are the window's own:
+// points on Wayland, as set_layout's are, and pixels on X11, which are
+// brought to points here (sdl_pixels.hpp).
 SDL_HitTestResult SDLCALL hit_test(SDL_Window* window, const SDL_Point* point, void*) {
     const Frame* f = frame_of(window);
     if (!f) return SDL_HITTEST_NORMAL;
-    const float x = static_cast<float>(point->x);
-    const float y = static_cast<float>(point->y);
+    const float s = sdl_works_in_pixels() ? pixels_per_point(window) : 1.0f;
+    const float x = static_cast<float>(point->x) / s;
+    const float y = static_cast<float>(point->y) / s;
 
     const SDL_WindowFlags flags = SDL_GetWindowFlags(window);
     if (!(flags & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN))) {
-        int w = 0, h = 0;
-        SDL_GetWindowSize(window, &w, &h);
+        int pw = 0, ph = 0;
+        SDL_GetWindowSize(window, &pw, &ph);
+        const float w = pw / s, h = ph / s;
         const bool left = x < kResizeBand, right = x >= w - kResizeBand;
         const bool top = y < kResizeBand, bottom = y >= h - kResizeBand;
         if (top && left) return SDL_HITTEST_RESIZE_TOPLEFT;

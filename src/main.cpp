@@ -40,6 +40,7 @@
 
 #include "macos_menu.h"  // platform_win.cpp on Windows, platform_linux.cpp on Linux
 #include "own_title_bar.hpp"
+#include "sdl_pixels.hpp"
 #if defined(_WIN32)
 #include <windows.h>  // AttachConsole, for the command-line options
 #include "win_update.hpp"
@@ -841,47 +842,41 @@ static float get_top_offset_pts(TerminalWindow* tw) {
 // Pixels per point for a window's backing store: what layout's points have to
 // be multiplied by to land on the right pixels.
 //
-// On Windows that's the display's scale (the "Scale" in Windows' display
-// settings: 1.5 at 150%). SDL works in pixels there -- window sizes and mouse
-// positions included, at a pixel density of 1 -- so sink defines its points
-// as pixels over that scale, the same points it has on macOS, and converts
-// what SDL hands it (window_size_pts, mouse_state_pts, points_from_pixels).
-// It changes with Windows' zoom and from display to display; the per-frame
-// check in refresh_display_scale follows it.
+// On Windows and X11 that's the display's scale (the "Scale" in Windows'
+// display settings, 1.5 at 150%; Xft.dpi over 96 on X11). SDL works in
+// pixels there -- window sizes and mouse positions included, at a pixel
+// density of 1 -- so sink defines its points as pixels over that scale, the
+// same points it has on macOS and Wayland, and converts what SDL hands it
+// (window_size_pts, mouse_state_pts, points_from_pixels). See sdl_pixels.hpp.
+// It changes with the system's zoom and from display to display; the
+// per-frame check in refresh_display_scale follows it.
 static float window_pixel_density(SDL_Window* window) {
-#if defined(_WIN32)
-    float density = window ? SDL_GetWindowDisplayScale(window) : 0.0f;
-#else
-    float density = window ? SDL_GetWindowPixelDensity(window) : 0.0f;
-#endif
-    return density > 0.0f ? density : 1.0f;
+    return pixels_per_point(window);
 }
 
 // The window's size in points.
 static void window_size_pts(SDL_Window* window, int* w, int* h) {
     SDL_GetWindowSize(window, w, h);
-#if defined(_WIN32)
+    if (!sdl_works_in_pixels()) return;
     const float s = window_pixel_density(window);
     if (w) *w = static_cast<int>(std::lround(*w / s));
     if (h) *h = static_cast<int>(std::lround(*h / s));
-#endif
 }
 
 // The pointer's position over the window with mouse focus, in its points.
 static void mouse_state_pts(float* x, float* y) {
     SDL_GetMouseState(x, y);
-#if defined(_WIN32)
+    if (!sdl_works_in_pixels()) return;
     const float s = window_pixel_density(SDL_GetMouseFocus());
     if (x) *x /= s;
     if (y) *y /= s;
-#endif
 }
 
-#if defined(_WIN32)
 // An event's window coordinates, from SDL's pixels into the points the rest
 // of sink works in -- done once, as events arrive, for the terminal windows
 // (Settings, its own window, does its own scaling).
 static void points_from_pixels(SDL_Event* event, const std::vector<TerminalWindow*>& windows) {
+    if (!sdl_works_in_pixels()) return;
     SDL_Window* window = SDL_GetWindowFromEvent(event);
     if (!window) return;
     bool ours = false;
@@ -914,7 +909,6 @@ static void points_from_pixels(SDL_Event* event, const std::vector<TerminalWindo
         break;
     }
 }
-#endif
 
 // The window's font at its current scale, and the cell size that follows.
 static void load_window_font(AppState* state, TerminalWindow* tw) {
@@ -1088,14 +1082,18 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
             delete tw;
             return nullptr;
         }
-#if defined(_WIN32)
-        // 1000x480 is in points; SDL made it 1000x480 pixels. Scaled while the
-        // window is still hidden, so it opens at the size it's meant to be.
-        if (const float s = window_pixel_density(tw->window); s != 1.0f) {
+#if defined(__linux__)
+        // Before the size below: on X11, taking the border away puts the
+        // window back to the size it was made at.
+        win_frame::install(tw->window);
+#endif
+        // 1000x480 is in points; on Windows and X11 SDL made it 1000x480
+        // pixels. Scaled before the window is shown on Windows, so it opens
+        // at the size it's meant to be.
+        if (const float s = window_pixel_density(tw->window); s != 1.0f && sdl_works_in_pixels()) {
             SDL_SetWindowSize(tw->window, static_cast<int>(std::lround(1000 * s)), static_cast<int>(std::lround(480 * s)));
         }
-#endif
-#if defined(SINK_OWN_TITLE_BAR)
+#if defined(_WIN32)
         win_frame::install(tw->window);
 #endif
     }
@@ -2532,9 +2530,7 @@ static void perform_cut_action(TerminalWindow* tw) {
 SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
     AppState* state = static_cast<AppState*>(appstate);
     if (!state) return SDL_APP_FAILURE;
-#if defined(_WIN32)
     points_from_pixels(event, state->windows);
-#endif
 
     // Handle macOS menu settings trigger
     if (get_settings_requested() && !state->settings_ui.is_open()) {
