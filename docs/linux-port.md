@@ -126,8 +126,21 @@ Done:
       own tabs. Tested by a temporary hook (removed): three tabs, switching,
       HDR on and off, closing the middle tab, closing the window, and two
       windows with one closed, under AddressSanitizer as well, with no errors.
+      A hidden tab's video stops decoding by itself: its decoder fills its
+      queue of 10 frames and waits, since only drawing takes them off, and
+      carries on from there when the tab is shown.
+- [x] Fonts through fontconfig (`system_fonts.cpp`), opened with `dlopen`
+      rather than linked or vendored: its configuration in `/etc/fonts`
+      belongs to the distribution's own copy, and without it sink still runs
+      on its bundled font. A font is found by family, full or PostScript
+      name, or by fontconfig's own names (`monospace`, `emoji`,
+      `sans-serif`). The fallback chain is the bundled Monaspace Neon, then
+      the desktop's `monospace` for box drawing, then fontconfig's `emoji`,
+      then whatever fontconfig's fallback picks for each character nothing
+      else has (CJK in the user's language first, symbols, other scripts),
+      as DirectWrite's does on Windows.
 - [x] Unit tests: everything passes except the picture-decoding test in
-      `ansi_parser`, which needs step 8.
+      `ansi_parser`, which needs Pictures below.
 
 Next, roughly in order:
 
@@ -139,31 +152,25 @@ Next, roughly in order:
    Linux.
 6. **Shortcuts:** Linux defaults after the Windows set (Ctrl+Shift for sink's
    commands), and checking what GNOME and KDE reserve.
-7. **Fonts:** fontconfig in place of CoreText/DirectWrite, both for lookup
-   by name and for the fallback chain (Noto for CJK, symbols and colour
-   emoji).
-8. **Pictures:** SDL3_image for decoding, plus EXIF orientation and ICC → sRGB
+7. **Pictures:** SDL3_image for decoding, plus EXIF orientation and ICC → sRGB
    (lcms2) to match macOS and Windows.
-9. **Video:** VAAPI decoding through the CPU first; then keep frames on the
+8. **Video:** VAAPI decoding through the CPU first; then keep frames on the
    GPU (Vulkan interop, like `video_d3d12.cpp`) if it's worth it.
-10. **Scaling:** Wayland fractional scaling and X11 `Xft.dpi`, with points kept
+9. **Scaling:** Wayland fractional scaling and X11 `Xft.dpi`, with points kept
     the same as on macOS.
-11. **Transparency:** clear glass through the Vulkan swapchain's alpha;
+10. **Transparency:** clear glass through the Vulkan swapchain's alpha;
     frosted glass on KDE through `org_kde_kwin_blur`. Other compositors get
     clear glass.
-12. **HDR:** through SDL on Wayland compositors that support
+11. **HDR:** through SDL on Wayland compositors that support
     `wp_color_management_v1` (KDE 6.x, recent GNOME).
-13. **Printing:** text through CUPS, or a PDF to `xdg-open`.
-14. **Packaging:** the AppImage (with AppImageUpdate/zsync for updates, in
+12. **Printing:** text through CUPS, or a PDF to `xdg-open`.
+13. **Packaging:** the AppImage (with AppImageUpdate/zsync for updates, in
     place of Sparkle) and the `rainsink` PKGBUILD for the AUR. Sparkle and
     WinSparkle don't apply; AUR users update through their package manager.
-15. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
+14. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
 
 ## Open problems
 
-- **Hidden tabs keep decoding their video.** A tab behind another still has
-  its background playing, on the GPU: pause it while hidden, and pick up
-  again when shown.
 - **Backdrops with shared windows.** The clear and frosted glass are per
   window, but presets are per tab, so a window should take its shown tab's
   backdrop: `show_tab` sets it, but the Settings loops that set it on every

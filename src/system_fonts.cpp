@@ -346,6 +346,260 @@ std::optional<Found> fallback_for(char32_t codepoint) {
 
 } // namespace system_fonts
 
+#elif defined(__linux__)
+
+// fontconfig, opened at run time rather than linked: it belongs to the
+// system (its configuration in /etc/fonts goes with the distribution's own
+// copy, so it isn't vendored), and without it sink still runs, on its
+// bundled font. Its ABI has been libfontconfig.so.1 since 2.0; the few
+// declarations needed are below rather than its header.
+
+#include <dlfcn.h>
+#include <strings.h>
+
+#include <cstdlib>
+#include <mutex>
+#include <type_traits>
+
+namespace system_fonts {
+namespace {
+
+struct FcPattern;
+struct FcCharSet;
+struct FcObjectSet;
+struct FcConfig;
+struct FcFontSet {
+    int nfont;
+    int sfont;
+    FcPattern** fonts;
+};
+using FcBool = int;
+using FcChar8 = unsigned char;
+using FcChar32 = unsigned int;
+constexpr int FcResultMatch = 0;
+constexpr int FcMatchPattern = 0;
+constexpr int FC_WEIGHT_REGULAR = 80;
+constexpr int FC_SLANT_ROMAN = 0;
+
+struct Fontconfig {
+    FcBool (*Init)();
+    FcPattern* (*PatternCreate)();
+    void (*PatternDestroy)(FcPattern*);
+    FcBool (*PatternAddString)(FcPattern*, const char*, const FcChar8*);
+    FcBool (*PatternAddBool)(FcPattern*, const char*, FcBool);
+    FcBool (*PatternAddCharSet)(FcPattern*, const char*, const FcCharSet*);
+    int (*PatternGetString)(const FcPattern*, const char*, int, FcChar8**);
+    int (*PatternGetInteger)(const FcPattern*, const char*, int, int*);
+    int (*PatternGetBool)(const FcPattern*, const char*, int, FcBool*);
+    int (*PatternGetCharSet)(const FcPattern*, const char*, int, FcCharSet**);
+    FcObjectSet* (*ObjectSetCreate)();
+    FcBool (*ObjectSetAdd)(FcObjectSet*, const char*);
+    void (*ObjectSetDestroy)(FcObjectSet*);
+    FcFontSet* (*FontList)(FcConfig*, FcPattern*, FcObjectSet*);
+    void (*FontSetDestroy)(FcFontSet*);
+    FcBool (*ConfigSubstitute)(FcConfig*, FcPattern*, int);
+    void (*DefaultSubstitute)(FcPattern*);
+    FcPattern* (*FontMatch)(FcConfig*, FcPattern*, int*);
+    FcCharSet* (*CharSetCreate)();
+    FcBool (*CharSetAddChar)(FcCharSet*, FcChar32);
+    FcBool (*CharSetHasChar)(const FcCharSet*, FcChar32);
+    void (*CharSetDestroy)(FcCharSet*);
+};
+
+// fontconfig, loaded and initialized on first use; null if it isn't there.
+// Its calls aren't all safe from several threads at once, so they're made
+// under `fc_mutex`.
+std::mutex fc_mutex;
+
+const Fontconfig* fc() {
+    static const Fontconfig* loaded = [] () -> const Fontconfig* {
+        void* lib = dlopen("libfontconfig.so.1", RTLD_NOW | RTLD_LOCAL);
+        if (!lib) return nullptr;
+        static Fontconfig f;
+        bool ok = true;
+        auto bind = [&](auto& fn, const char* name) {
+            fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(dlsym(lib, name));
+            ok = ok && fn;
+        };
+        bind(f.Init, "FcInit");
+        bind(f.PatternCreate, "FcPatternCreate");
+        bind(f.PatternDestroy, "FcPatternDestroy");
+        bind(f.PatternAddString, "FcPatternAddString");
+        bind(f.PatternAddBool, "FcPatternAddBool");
+        bind(f.PatternAddCharSet, "FcPatternAddCharSet");
+        bind(f.PatternGetString, "FcPatternGetString");
+        bind(f.PatternGetInteger, "FcPatternGetInteger");
+        bind(f.PatternGetBool, "FcPatternGetBool");
+        bind(f.PatternGetCharSet, "FcPatternGetCharSet");
+        bind(f.ObjectSetCreate, "FcObjectSetCreate");
+        bind(f.ObjectSetAdd, "FcObjectSetAdd");
+        bind(f.ObjectSetDestroy, "FcObjectSetDestroy");
+        bind(f.FontList, "FcFontList");
+        bind(f.FontSetDestroy, "FcFontSetDestroy");
+        bind(f.ConfigSubstitute, "FcConfigSubstitute");
+        bind(f.DefaultSubstitute, "FcDefaultSubstitute");
+        bind(f.FontMatch, "FcFontMatch");
+        bind(f.CharSetCreate, "FcCharSetCreate");
+        bind(f.CharSetAddChar, "FcCharSetAddChar");
+        bind(f.CharSetHasChar, "FcCharSetHasChar");
+        bind(f.CharSetDestroy, "FcCharSetDestroy");
+        if (!ok || !f.Init()) {
+            dlclose(lib);
+            return nullptr;
+        }
+        return &f;
+    }();
+    return loaded;
+}
+
+std::string get_string(const Fontconfig& f, const FcPattern* p, const char* object) {
+    FcChar8* s = nullptr;
+    if (f.PatternGetString(p, object, 0, &s) != FcResultMatch || !s) return std::string();
+    return reinterpret_cast<const char*>(s);
+}
+
+int get_int(const Fontconfig& f, const FcPattern* p, const char* object, int otherwise) {
+    int v = 0;
+    return f.PatternGetInteger(p, object, 0, &v) == FcResultMatch ? v : otherwise;
+}
+
+std::optional<Found> found_from(const Fontconfig& f, const FcPattern* p) {
+    std::string path = get_string(f, p, "file");
+    if (path.empty()) return std::nullopt;
+    // The index's upper 16 bits name a variable font's instance; FontManager
+    // picks those itself (its named_instance), from the face.
+    const int face = get_int(f, p, "index", 0) & 0xFFFF;
+    return Found{ std::move(path), get_string(f, p, "family"), get_string(f, p, "style"), face };
+}
+
+// The faces whose `object` ("family", "fullname", "postscriptname") is
+// `value`, which fontconfig compares regardless of case. Only scalable
+// faces: sink draws at any size.
+template <typename Pick>
+std::optional<Found> list_where(const Fontconfig& f, const char* object, const std::string& value, Pick pick) {
+    FcPattern* p = f.PatternCreate();
+    f.PatternAddString(p, object, reinterpret_cast<const FcChar8*>(value.c_str()));
+    f.PatternAddBool(p, "scalable", 1);
+    FcObjectSet* os = f.ObjectSetCreate();
+    for (const char* o : { "file", "index", "family", "style", "weight", "slant", "variable" }) f.ObjectSetAdd(os, o);
+    FcFontSet* set = f.FontList(nullptr, p, os);
+    f.ObjectSetDestroy(os);
+    f.PatternDestroy(p);
+    std::optional<Found> found;
+    if (set) {
+        if (const FcPattern* best = pick(set)) found = found_from(f, best);
+        f.FontSetDestroy(set);
+    }
+    return found;
+}
+
+// How far a face is from regular upright: italic counts heavily, then
+// distance from normal weight. A variable font's own pattern (as opposed to
+// its named instances) has no single weight, and comes after them.
+double distance_from_regular(const Fontconfig& f, const FcPattern* p) {
+    double score = 0;
+    if (get_int(f, p, "slant", FC_SLANT_ROMAN) != FC_SLANT_ROMAN) score += 1000;
+    score += std::abs(get_int(f, p, "weight", FC_WEIGHT_REGULAR + 50) - FC_WEIGHT_REGULAR);
+    FcBool variable = 0;
+    if (f.PatternGetBool(p, "variable", 0, &variable) == FcResultMatch && variable) score += 1;
+    return score;
+}
+
+// fontconfig's own names for the system's choice of face, which it
+// configures per system and user ("monospace" is whatever the desktop's
+// monospaced font is).
+bool is_generic(const std::string& name) {
+    for (const char* g : { "monospace", "mono", "sans-serif", "sans", "serif", "emoji", "system-ui", "math" }) {
+        if (strcasecmp(name.c_str(), g) == 0) return true;
+    }
+    return false;
+}
+
+// What fontconfig would draw `p` with, after the system's and user's
+// substitutions.
+std::optional<Found> match(const Fontconfig& f, FcPattern* p) {
+    f.PatternAddBool(p, "scalable", 1);
+    f.ConfigSubstitute(nullptr, p, FcMatchPattern);
+    f.DefaultSubstitute(p);
+    int result = 0;
+    FcPattern* m = f.FontMatch(nullptr, p, &result);
+    if (!m) return std::nullopt;
+    std::optional<Found> found = found_from(f, m);
+    f.PatternDestroy(m);
+    return found;
+}
+
+} // namespace
+
+std::optional<Found> find(const std::string& name) {
+    const Fontconfig* f = fc();
+    if (name.empty() || !f) return std::nullopt;
+    std::lock_guard<std::mutex> lock(fc_mutex);
+
+    // A family: its most regular face.
+    auto most_regular = [f](FcFontSet* set) -> const FcPattern* {
+        const FcPattern* best = nullptr;
+        double best_score = 0;
+        for (int i = 0; i < set->nfont; ++i) {
+            const double score = distance_from_regular(*f, set->fonts[i]);
+            if (!best || score < best_score) { best = set->fonts[i]; best_score = score; }
+        }
+        return best;
+    };
+    if (std::optional<Found> found = list_where(*f, "family", name, most_regular)) return found;
+
+    // A full or PostScript name.
+    auto first = [](FcFontSet* set) -> const FcPattern* { return set->nfont > 0 ? set->fonts[0] : nullptr; };
+    for (const char* object : { "fullname", "postscriptname" }) {
+        if (std::optional<Found> found = list_where(*f, object, name, first)) return found;
+    }
+
+    // "monospace" and the like: fontconfig's choice.
+    if (is_generic(name)) {
+        FcPattern* p = f->PatternCreate();
+        f->PatternAddString(p, "family", reinterpret_cast<const FcChar8*>(name.c_str()));
+        std::optional<Found> found = match(*f, p);
+        f->PatternDestroy(p);
+        return found;
+    }
+    return std::nullopt;
+}
+
+std::optional<Found> fallback_for(char32_t codepoint) {
+    const Fontconfig* f = fc();
+    if (!f) return std::nullopt;
+    std::lock_guard<std::mutex> lock(fc_mutex);
+
+    // fontconfig ranks coverage of the character above the family, so this
+    // is a face that has it, in the order the system prefers: the user's
+    // language first for CJK, which shares codepoints between languages.
+    FcCharSet* cs = f->CharSetCreate();
+    f->CharSetAddChar(cs, static_cast<FcChar32>(codepoint));
+    FcPattern* p = f->PatternCreate();
+    f->PatternAddString(p, "family", reinterpret_cast<const FcChar8*>("monospace"));
+    f->PatternAddCharSet(p, "charset", cs);
+    f->PatternAddBool(p, "scalable", 1);
+    f->ConfigSubstitute(nullptr, p, FcMatchPattern);
+    f->DefaultSubstitute(p);
+    int result = 0;
+    FcPattern* m = f->FontMatch(nullptr, p, &result);
+    f->PatternDestroy(p);
+    f->CharSetDestroy(cs);
+    if (!m) return std::nullopt;
+
+    // When nothing has it, the match is the closest face regardless.
+    std::optional<Found> found;
+    FcCharSet* has = nullptr;
+    if (f->PatternGetCharSet(m, "charset", 0, &has) == FcResultMatch && has &&
+        f->CharSetHasChar(has, static_cast<FcChar32>(codepoint))) {
+        found = found_from(*f, m);
+    }
+    f->PatternDestroy(m);
+    return found;
+}
+
+} // namespace system_fonts
+
 #else
 
 namespace system_fonts {

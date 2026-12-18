@@ -47,7 +47,7 @@ public:
     static void set_bundled_fallback_path(const std::string& path) { bundled_fallback_path_ = path; }
 
     // Fonts can be given by name as well as by path. A lookup turns a name
-    // into the file and the face within it (system_fonts.hpp on macOS); set
+    // into the file and the face within it (system_fonts.hpp); set
     // once at startup. Without one, only paths open.
     struct NamedFont {
         std::string path;
@@ -59,7 +59,7 @@ public:
     static void set_font_lookup(FontLookup lookup) { font_lookup_ = std::move(lookup); }
 
     // The system's own fallback: a font that has a codepoint nothing in the
-    // chain below covers (DirectWrite's on Windows). Asked once per such
+    // chain below covers (DirectWrite's on Windows, fontconfig's on Linux). Asked once per such
     // codepoint; what it finds joins the chain. Optional.
     using FallbackLookup = std::function<std::optional<NamedFont>(char32_t codepoint)>;
     static void set_fallback_lookup(FallbackLookup lookup) { fallback_lookup_ = std::move(lookup); }
@@ -147,6 +147,9 @@ private:
     // On Windows the chain is Consolas, Segoe UI Symbol and Microsoft YaHei
     // for the same purposes, Segoe UI Emoji for emoji, and then whatever
     // DirectWrite's fallback finds (fallback_lookup_), added as it's needed.
+    //
+    // On Linux it's fontconfig's monospace face and its emoji face, then
+    // whatever fontconfig's fallback finds, the same way.
     mutable std::vector<TTF_Font*> fallback_fonts_;
     TTF_Font* first_fallback_with(char32_t codepoint) const;
     // For the system fallback: the size the faces are opened at, the files

@@ -19,6 +19,7 @@ namespace {
 struct FaceFile {
     std::string path;
     int face = 0;
+    FaceFile(std::string p, int f = 0) : path(std::move(p)), face(f) {}
 };
 
 TTF_Font* open_face(const FaceFile& f, float size) {
@@ -266,14 +267,14 @@ bool FontManager::load_font(SDL_Renderer* renderer, const std::string& font, flo
     // The system's own faces, for what the configured font doesn't cover.
     struct FallbackGroup {
         const char* purpose;
-        std::vector<std::string> paths;  // alternatives: the first that opens wins
+        std::vector<FaceFile> paths;  // alternatives: the first that opens wins
     };
 #if defined(_WIN32)
     // Windows keeps them all in one folder; WINDIR is ASCII in practice.
     const char* windir = std::getenv("WINDIR");
     const std::string fonts = std::string(windir && *windir ? windir : "C:\\Windows") + "\\Fonts\\";
-    const std::string emoji_path = fonts + "seguiemj.ttf";  // Segoe UI Emoji
     const char* emoji_name = "Segoe UI Emoji";
+    const std::optional<FaceFile> emoji_file = FaceFile{ fonts + "seguiemj.ttf" };
     const FallbackGroup kFallbacks[] = {
         // Box drawing, blocks, arrows: Consolas, the console's own face, so
         // they're cell-shaped. Then Segoe UI Symbol for braille and the
@@ -283,8 +284,19 @@ bool FontManager::load_font(SDL_Renderer* renderer, const std::string& font, flo
         { "symbols", { fonts + "seguisym.ttf" } },
         { "CJK", { fonts + "msyh.ttc", fonts + "YuGothR.ttc", fonts + "meiryo.ttc" } },
     };
+#elif defined(__linux__)
+    // What fontconfig picks (system_fonts.cpp): the desktop's monospaced face
+    // for box drawing, blocks and arrows, so they're cell-shaped, and its
+    // emoji face. Symbols, CJK and other scripts come from fontconfig's
+    // fallback as they turn up (fallback_lookup_), in the order it prefers.
+    const std::optional<FaceFile> emoji_file = resolve_font("emoji", font_lookup_);
+    const char* emoji_name = "an emoji font (fontconfig's \"emoji\")";
+    std::vector<FallbackGroup> kFallbacks;
+    if (std::optional<FaceFile> mono = resolve_font("monospace", font_lookup_)) {
+        kFallbacks.push_back({ "symbols/box-drawing", { *mono } });
+    }
 #else
-    const std::string emoji_path = "/System/Library/Fonts/Apple Color Emoji.ttc";
+    const std::optional<FaceFile> emoji_file = FaceFile{ "/System/Library/Fonts/Apple Color Emoji.ttc" };
     const char* emoji_name = "Apple Color Emoji";
     // Each group lists alternatives because the exact files differ across
     // macOS releases. Missing entries are not fatal -- a codepoint no face
@@ -308,7 +320,7 @@ bool FontManager::load_font(SDL_Renderer* renderer, const std::string& font, flo
     };
 #endif
 
-    emoji_font_ = TTF_OpenFont(emoji_path.c_str(), font_size);
+    emoji_font_ = emoji_file ? open_face(*emoji_file, font_size) : nullptr;
     if (!emoji_font_) {
         std::cerr << "Warning: Failed to open " << emoji_name << ". Emoji support may be degraded." << std::endl;
     }
@@ -324,8 +336,9 @@ bool FontManager::load_font(SDL_Renderer* renderer, const std::string& font, flo
     for (const FallbackGroup& group : kFallbacks) {
         TTF_Font* opened = nullptr;
         for (size_t i = 0; i < group.paths.size() && !opened; ++i) {
-            opened = TTF_OpenFont(group.paths[i].c_str(), font_size);
-            if (opened) fallback_files_.insert(group.paths[i] + "#0");
+            const FaceFile& candidate = group.paths[i];
+            opened = open_face(candidate, font_size);
+            if (opened) fallback_files_.insert(candidate.path + "#" + std::to_string(candidate.face));
         }
         if (opened) {
             fallback_fonts_.push_back(opened);
