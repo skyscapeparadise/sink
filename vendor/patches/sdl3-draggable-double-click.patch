@@ -1,0 +1,121 @@
+sink's change to SDL 3.4.18 (zlib license: this is an altered version).
+
+Double-clicking a window's draggable area (SDL_HITTEST_DRAGGABLE), on
+Wayland and X11. sink draws its own title bar on Linux, and a double click
+on it maximizes the window, as on every desktop. But both backends hand a
+left press on a draggable area to the window manager as a move
+(xdg_toplevel_move, _NET_WM_MOVERESIZE) and don't pass it on, so the app
+never saw either press and couldn't tell a double click had happened.
+
+Now the second press of a double click there -- within the double-click
+time and radius SDL already uses -- isn't made a move: it goes to the app
+as a press with a click count of 2, and its release follows as usual. The
+first press still moves the window, and a third starts over.
+
+Applied by vendor/build_sdl3.sh and vendor/build_windows_deps.sh (on Windows
+it changes nothing: neither backend is built there; on macOS the Cocoa
+backend is untouched).
+
+--- a/src/events/SDL_mouse_c.h
++++ b/src/events/SDL_mouse_c.h
+@@ -216,6 +216,12 @@
+ // Send a mouse button event with a click count
+ extern void SDL_SendMouseButtonClicks(Uint64 timestamp, SDL_Window *window, SDL_MouseID mouseID, Uint8 button, bool down, int clicks);
+ 
++/* sink: whether a left press at (x, y) on a window's draggable area
++ * (SDL_HITTEST_DRAGGABLE) is the second of a double click on it. The
++ * backends that hand such presses to the window manager as a move call this
++ * first, and pass the second press to the app instead, as a double click. */
++extern bool SDL_IsDraggableDoubleClick(SDL_Window *window, float x, float y);
++
+ // Send a mouse wheel event
+ extern void SDL_SendMouseWheel(Uint64 timestamp, SDL_Window *window, SDL_MouseID mouseID, float x, float y, SDL_MouseWheelDirection direction);
+ 
+--- a/src/events/SDL_mouse.c
++++ b/src/events/SDL_mouse.c
+@@ -1020,6 +1020,29 @@
+     }
+ }
+ 
++/* sink: the presses on draggable areas never reach the click counting below
++ * (the window manager takes them), so they're counted here, with the same
++ * double-click time and radius. */
++bool SDL_IsDraggableDoubleClick(SDL_Window *window, float x, float y)
++{
++    static SDL_WindowID last_window = 0;
++    static Uint64 last_timestamp = 0;
++    static float last_x = 0.0f, last_y = 0.0f;
++    SDL_Mouse *mouse = SDL_GetMouse();
++    const SDL_WindowID id = SDL_GetWindowID(window);
++    const Uint64 now = SDL_GetTicks();
++    const bool second = last_timestamp != 0 && id == last_window &&
++                        now < last_timestamp + mouse->double_click_time &&
++                        SDL_fabs(x - last_x) <= mouse->double_click_radius &&
++                        SDL_fabs(y - last_y) <= mouse->double_click_radius;
++    // A third press starts over, as a first.
++    last_window = id;
++    last_timestamp = second ? 0 : now;
++    last_x = x;
++    last_y = y;
++    return second;
++}
++
+ void SDL_SendMouseButtonClicks(Uint64 timestamp, SDL_Window *window, SDL_MouseID mouseID, Uint8 button, bool down, int clicks)
+ {
+     clicks = SDL_max(clicks, 0);
+--- a/src/video/wayland/SDL_waylandevents.c
++++ b/src/video/wayland/SDL_waylandevents.c
+@@ -998,12 +998,23 @@
+ 
+     if (window) {
+         bool ignore_click = false;
++        bool double_click = false;  // sink
+ 
+         if (state) {
+             Wayland_UpdateImplicitGrabSerial(seat, serial);
+             seat->pointer.buttons_pressed |= SDL_BUTTON_MASK(sdl_button);
+ 
+-            if (sdl_button == SDL_BUTTON_LEFT && Wayland_ProcessHitTest(seat, seat->last_implicit_grab_serial)) {
++            /* sink: the second press of a double click on a draggable area
++             * goes to the app, as a double click, rather than starting
++             * another move: the compositor would take it, and the app would
++             * never see the double click that maximizes the window. */
++            if (sdl_button == SDL_BUTTON_LEFT && window->sdlwindow->hit_test &&
++                window->hit_test_result == SDL_HITTEST_DRAGGABLE) {
++                SDL_Mouse *mouse = SDL_GetMouse();
++                double_click = SDL_IsDraggableDoubleClick(window->sdlwindow, mouse->x, mouse->y);
++            }
++
++            if (!double_click && sdl_button == SDL_BUTTON_LEFT && Wayland_ProcessHitTest(seat, seat->last_implicit_grab_serial)) {
+                 return; // don't pass this event on to app.
+             }
+         } else {
+@@ -1035,7 +1046,9 @@
+             }
+         }
+ 
+-        if (!ignore_click) {
++        if (double_click) {  // sink
++            SDL_SendMouseButtonClicks(nsTimestamp, window->sdlwindow, seat->pointer.sdl_id, sdl_button, down, 2);
++        } else if (!ignore_click) {
+             SDL_SendMouseButton(nsTimestamp, window->sdlwindow, seat->pointer.sdl_id, sdl_button, down);
+         }
+     }
+--- a/src/video/x11/SDL_x11events.c
++++ b/src/video/x11/SDL_x11events.c
+@@ -1179,6 +1179,15 @@
+                => subtract (8-SDL_BUTTON_X1) to get value SDL expects */
+             button -= (8 - SDL_BUTTON_X1);
+         }
++        /* sink: the second press of a double click on a draggable area goes
++         * to the app, as a double click, rather than starting another move
++         * (see the Wayland backend). */
++        if (button == Button1 && window->hit_test && windowdata->hit_test_result == SDL_HITTEST_DRAGGABLE &&
++            SDL_IsDraggableDoubleClick(window, x, y)) {
++            SDL_SendMouseButtonClicks(timestamp, window, mouseID, button, true, 2);
++            X11_UpdateUserTime(windowdata, time);
++            return;
++        }
+         if (button == Button1) {
+             if (X11_TriggerHitTestAction(_this, windowdata, x, y)) {
+                 SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_HIT_TEST, 0, 0);

@@ -380,6 +380,9 @@ elseif(WIN32)
     set(SINK_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/windows/sink.ico")
     configure_file(windows/sink.rc.in ${CMAKE_BINARY_DIR}/generated/sink.rc @ONLY)
     list(APPEND SOURCES ${CMAKE_BINARY_DIR}/generated/sink.rc windows/sink.manifest)
+else()
+    # The same interface again, for Linux (docs/linux-port.md).
+    list(APPEND SOURCES src/platform_linux.cpp src/win_frame_linux.cpp src/title_bar.cpp)
 endif()
 
 if(SINK_HAVE_FFMPEG)
@@ -414,10 +417,11 @@ if(NOT APPLE AND NOT WIN32)
     endif()
 endif()
 
-# Windows: the resources macOS keeps in sink.app/Contents/Resources go in a
-# `resources` folder beside sink.exe (see get_bundle_resource_path in
-# platform_win.cpp), so a build runs straight from the build directory.
-if(WIN32)
+# Windows and Linux: the resources macOS keeps in sink.app/Contents/Resources
+# go in a `resources` folder beside the binary (see get_bundle_resource_path in
+# platform_win.cpp and platform_linux.cpp), so a build runs straight from the
+# build directory.
+if(NOT APPLE)
     set(SINK_RESOURCE_FILES
         backgrounds/sinkpool.mp4
         fonts/MonaspaceNeon-Regular.otf

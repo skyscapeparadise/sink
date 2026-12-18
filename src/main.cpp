@@ -13,6 +13,7 @@
 #include <fstream>
 #include <sstream>
 #include <optional>
+#include <cstring>
 #include <strings.h>
 #include <sys/stat.h>
 #include "terminal_grid.hpp"
@@ -37,17 +38,18 @@
 #include "sinkview.hpp"
 #include "picture.hpp"
 
-#if defined(__APPLE__) || defined(_WIN32)  // platform_win.cpp on Windows
-#include "macos_menu.h"
-#endif
+#include "macos_menu.h"  // platform_win.cpp on Windows, platform_linux.cpp on Linux
+#include "own_title_bar.hpp"
 #if defined(_WIN32)
 #include <windows.h>  // AttachConsole, for the command-line options
-#include "win_frame.hpp"
 #include "win_update.hpp"
-#include "title_bar.hpp"
 #include "crash_log_win.hpp"
 #include <d3d12.h>  // the GPU device, to notice a driver reset
 #include "private_files.hpp"
+#endif
+#if defined(SINK_OWN_TITLE_BAR)
+#include "win_frame.hpp"
+#include "title_bar.hpp"
 static void render_title_bar(AppState* state, TerminalWindow* tw);
 static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float y);
 static bool route_menu_event(AppState* state, TerminalWindow* tw, SDL_Event* event, SDL_WindowID win_id);
@@ -106,6 +108,10 @@ static FrameCapture g_capture;
 // The shell the next new tab runs, when one was picked for it (the menu's
 // New Tab with Shell); empty for [shell]'s. Taken by create_terminal_window.
 static PTYBridge::ShellChoice g_next_shell;
+
+// The SDL_EVENT_USER code for closing one tab (data1: its TerminalWindow),
+// where tabs share a window and closing the window would close them all.
+static constexpr Sint32 kCloseTabEvent = 27;
 
 static void signal_pty_wake() {
     if (g_pty_wake) SDL_SignalSemaphore(g_pty_wake);
@@ -643,9 +649,7 @@ static void apply_background(AppState* state, TerminalWindow* tw, const config::
         }
     }
 
-#if defined(__APPLE__) || defined(_WIN32)
     set_macos_window_backdrop(tw->window, tw->backdrop == Backdrop::Frosted ? 1 : 0, tw->glass_roughness);
-#endif
 }
 
 // For the File menu's "New Window/Tab with Preset" submenus (macos_menu.mm).
@@ -823,10 +827,11 @@ static float get_top_offset_pts(TerminalWindow* tw) {
     float native = get_native_content_top_inset(tw->window);
     if (is_native_fullscreen(tw->window)) return std::max(0.0f, native);
     if (native > base) return native;
-#elif defined(_WIN32)
-    // The strip is sink's whole title bar on Windows (title_bar.hpp), one
-    // height whatever the preset's title_bar says: that's macOS's vibrancy,
-    // which Windows has no counterpart of. Full screen has none.
+#elif defined(SINK_OWN_TITLE_BAR)
+    // The strip is sink's whole title bar on Windows and Linux
+    // (title_bar.hpp), one height whatever the preset's title_bar says:
+    // that's macOS's vibrancy, which neither has a counterpart of. Full
+    // screen has none.
     if (is_native_fullscreen(tw->window)) return 0.0f;
     base = 32.0f;
 #endif
@@ -946,6 +951,66 @@ static void refresh_display_scale(AppState* state, TerminalWindow* tw) {
     layout_panes(state, tw, true);
 }
 
+// The GPU renderer for a terminal window, in linear sRGB when `linear` (hdr
+// console) or the standard colorspace otherwise.
+//
+// On Linux every window's renderer shares one GPU device. SDL otherwise
+// makes a device -- a Vulkan instance -- per renderer, and with NVIDIA's
+// driver on Wayland, destroying one window's device crashed every other
+// window on its next present (in vkAcquireNextImageKHR): closing a window
+// took sink down. One device for all of them doesn't, and tabs sharing a
+// window will want it anyway. Made with the first window, kept until quit.
+#if defined(__linux__)
+static SDL_GPUDevice* g_shared_gpu = nullptr;
+#endif
+static SDL_Renderer* create_window_renderer(SDL_Window* window, bool linear) {
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window);
+    SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, SDL_GPU_RENDERER);
+    if (linear) {
+        SDL_SetNumberProperty(props, SDL_PROP_RENDERER_CREATE_OUTPUT_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB_LINEAR);
+    }
+#if defined(__linux__)
+    if (!g_shared_gpu) {
+        g_shared_gpu = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, nullptr);
+        if (!g_shared_gpu) std::cerr << "SDL_CreateGPUDevice Error: " << SDL_GetError() << std::endl;
+    }
+    if (g_shared_gpu) SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_GPU_DEVICE_POINTER, g_shared_gpu);
+#endif
+    SDL_Renderer* renderer = SDL_CreateRendererWithProperties(props);
+    SDL_DestroyProperties(props);
+    return renderer;
+}
+
+// ---- tab groups (TabGroup, app_state.hpp) ------------------------------------------
+
+// Whether `tw` is the tab its window is showing: always, where each tab is a
+// window of its own.
+static bool tab_is_shown(const TerminalWindow* tw) {
+    return !tw->group || tw->group->shown() == tw;
+}
+
+// The tab an event for window `id` is for: the one that window is showing.
+static TerminalWindow* shown_tab_for(AppState* state, SDL_WindowID id) {
+    for (TerminalWindow* tw : state->windows) {
+        if (tw->window && SDL_GetWindowID(tw->window) == id && tab_is_shown(tw)) return tw;
+    }
+    return nullptr;
+}
+
+// Shows the index-th tab of a window whose tabs share it. The tab takes the
+// keyboard and the window's title, and is laid out for the window's size,
+// which may have changed while another tab was showing.
+static void show_tab(AppState* state, TabGroup* group, int index, bool relayout = true) {
+    if (!group || group->tabs.empty()) return;
+    group->selected = std::clamp(index, 0, static_cast<int>(group->tabs.size()) - 1);
+    TerminalWindow* tw = group->shown();
+    state->active_window = tw;
+    group->title.clear();  // sync_window_title gives the window this tab's
+    if (relayout) layout_panes(state, tw, true);
+    set_macos_window_backdrop(tw->window, tw->backdrop == Backdrop::Frosted ? 1 : 0, tw->glass_roughness);
+}
+
 static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* parent_tab_window, const config::PresetValues* preset_override = nullptr) {
     TerminalWindow* tw = new TerminalWindow();
     tw->base_font_size = preset_override ? static_cast<float>(preset_override->font_size) : state->base_font_size;
@@ -982,37 +1047,58 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
         hdr_console_enabled = preset_override->hdr_text;
     }
 
-    // Create Window
+    // A tab, where tabs share their window (TabGroup): the parent's window
+    // and renderer. HDR text is per window there, since it's the renderer's
+    // colorspace, so the tab takes the window's.
+    std::shared_ptr<TabGroup> group;
+#if defined(SINK_SHARED_TAB_WINDOWS)
+    for (TerminalWindow* other : state->windows) {
+        if (parent_tab_window && other->window == parent_tab_window && other->group) {
+            group = other->group;
+            break;
+        }
+    }
+#endif
+    const bool new_window = !group;
+    if (!new_window) {
+        tw->window = group->window;
+        tw->renderer = group->shown()->renderer;
+        hdr_console_enabled = group->shown()->hdr_console_enabled;
+    } else {
+        // Create Window
 #if defined(_WIN32)
-    // Hidden until sink's title bar is in place and, for a tab, until it's
-    // been put where its group is (see the end of this function) -- shown
-    // straight away it would flash a white Windows title bar, or a tab at
-    // the default position. Transparent, for the clear and frosted glass
-    // backgrounds: SDL then gives the window a swapchain that keeps its
-    // alpha (sink's SDL patch; win_frame::bind_swapchain shows it). The
-    // opaque backgrounds cover every pixel, so they look as before.
-    const SDL_WindowFlags platform_flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_TRANSPARENT;
+        // Hidden until sink's title bar is in place and, for a tab, until it's
+        // been put where its group is (see the end of this function) -- shown
+        // straight away it would flash a white Windows title bar, or a tab at
+        // the default position. Transparent, for the clear and frosted glass
+        // backgrounds: SDL then gives the window a swapchain that keeps its
+        // alpha (sink's SDL patch; win_frame::bind_swapchain shows it). The
+        // opaque backgrounds cover every pixel, so they look as before.
+        const SDL_WindowFlags platform_flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_TRANSPARENT;
 #else
-    const SDL_WindowFlags platform_flags = 0;
+        const SDL_WindowFlags platform_flags = 0;
 #endif
-    tw->window = SDL_CreateWindow(
-        "sink",
-        1000, 480,
-        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | platform_flags
-    );
-    if (!tw->window) {
-        std::cerr << "SDL_CreateWindow Error: " << SDL_GetError() << std::endl;
-        delete tw;
-        return nullptr;
-    }
+        tw->window = SDL_CreateWindow(
+            "sink",
+            1000, 480,
+            SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | platform_flags
+        );
+        if (!tw->window) {
+            std::cerr << "SDL_CreateWindow Error: " << SDL_GetError() << std::endl;
+            delete tw;
+            return nullptr;
+        }
 #if defined(_WIN32)
-    // 1000x480 is in points; SDL made it 1000x480 pixels. Scaled while the
-    // window is still hidden, so it opens at the size it's meant to be.
-    if (const float s = window_pixel_density(tw->window); s != 1.0f) {
-        SDL_SetWindowSize(tw->window, static_cast<int>(std::lround(1000 * s)), static_cast<int>(std::lround(480 * s)));
-    }
-    win_frame::install(tw->window);
+        // 1000x480 is in points; SDL made it 1000x480 pixels. Scaled while the
+        // window is still hidden, so it opens at the size it's meant to be.
+        if (const float s = window_pixel_density(tw->window); s != 1.0f) {
+            SDL_SetWindowSize(tw->window, static_cast<int>(std::lround(1000 * s)), static_cast<int>(std::lround(480 * s)));
+        }
 #endif
+#if defined(SINK_OWN_TITLE_BAR)
+        win_frame::install(tw->window);
+#endif
+    }
 
     tw->vibrancy_enabled = vibrancy_enabled;
     tw->crt_mode_enabled = crt_mode_enabled;
@@ -1041,26 +1127,22 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
     // live on an *already-open* window is handled separately, by tearing
     // this renderer down and recreating it -- see
     // recreate_renderer_for_hdr_console().
-    if (hdr_console_enabled) {
-        SDL_PropertiesID props = SDL_CreateProperties();
-        SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, tw->window);
-        SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, SDL_GPU_RENDERER);
-        SDL_SetNumberProperty(props, SDL_PROP_RENDERER_CREATE_OUTPUT_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB_LINEAR);
-        tw->renderer = SDL_CreateRendererWithProperties(props);
-        SDL_DestroyProperties(props);
-    } else {
-        tw->renderer = SDL_CreateRenderer(tw->window, SDL_GPU_RENDERER);
-    }
+    if (new_window) {
+        tw->renderer = create_window_renderer(tw->window, hdr_console_enabled);
 
-    if (!tw->renderer) {
-        std::cerr << "SDL_CreateRenderer Error: " << SDL_GetError() << std::endl;
-        SDL_DestroyWindow(tw->window);
-        delete tw;
-        return nullptr;
-    }
+        if (!tw->renderer) {
+            std::cerr << "SDL_CreateRenderer Error: " << SDL_GetError() << std::endl;
+            SDL_DestroyWindow(tw->window);
+            delete tw;
+            return nullptr;
+        }
 
-    SDL_SetRenderVSync(tw->renderer, 1);
-    keep_linear_output_encoded(tw->renderer, tw->window);
+        SDL_SetRenderVSync(tw->renderer, 1);
+        keep_linear_output_encoded(tw->renderer, tw->window);
+
+        group = std::make_shared<TabGroup>();
+        group->window = tw->window;
+    }
 
     // Best-effort: hue shift/CRT-shader just won't be available (falls
     // back to the plain rectangle overlay) if this fails, no need to fail
@@ -1148,11 +1230,17 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
     tw->fpane().scroll_velocity = 0.0f;
     tw->fpane().last_wheel_time = 0;
 
-    // Attach as tab if a parent window is present
-    if (parent_tab_window) {
+    // Into its group: at the end of the strip, showing.
+    tw->group = group;
+    group->tabs.push_back(tw);
+    if (!new_window) {
+        show_tab(state, group.get(), static_cast<int>(group->tabs.size()) - 1, false);
+    } else if (parent_tab_window) {
+        // Attach as tab if a parent window is present (its own window, which
+        // the platform groups: macOS's native tabs, Windows' win_frame).
         add_window_as_tab(parent_tab_window, tw->window);
     }
-#if defined(_WIN32)
+#if defined(SINK_OWN_TITLE_BAR)
     else {
         win_frame::show_new_window(tw->window);
     }
@@ -1194,17 +1282,48 @@ static void destroy_terminal_window(TerminalWindow* tw) {
     for (Pane* pane : all_panes(tw)) {
         pane->lock()->images().release_textures();
     }
-#if defined(_WIN32)
+    // Out of its window's group. The tab after it shows in its place (the
+    // one before, if it was last); the window and renderer go with the last.
+    bool last_tab = true;
+    if (TabGroup* group = tw->group.get()) {
+        auto& tabs = group->tabs;
+        const auto it = std::find(tabs.begin(), tabs.end(), tw);
+        if (it != tabs.end()) {
+            const int index = static_cast<int>(it - tabs.begin());
+            tabs.erase(it);
+            if (index < group->selected) --group->selected;
+            group->selected = std::clamp(group->selected, 0, std::max(0, static_cast<int>(tabs.size()) - 1));
+        }
+        last_tab = tabs.empty();
+    }
+#if defined(SINK_OWN_TITLE_BAR)
     tw->title_font.cleanup();
-    win_frame::unbind_swapchain(tw->window);  // before the device it holds goes
+    if (last_tab) win_frame::unbind_swapchain(tw->window);  // before the device it holds goes
 #endif
-    if (tw->renderer) {
+    if (last_tab && tw->renderer) {
         SDL_DestroyRenderer(tw->renderer);
     }
-    if (tw->window) {
+    if (last_tab && tw->window) {
         SDL_DestroyWindow(tw->window);
     }
     delete tw;
+}
+
+// Closes one tab (a window, where it's its window's only tab). True when it
+// was the last of all, and sink should quit.
+static bool close_terminal_window(AppState* state, TerminalWindow* tw) {
+    if (!tw) return state->windows.empty();
+    auto it = std::find(state->windows.begin(), state->windows.end(), tw);
+    if (it != state->windows.end()) state->windows.erase(it);
+    const std::shared_ptr<TabGroup> group = tw->group;
+    destroy_terminal_window(tw);
+    if (state->windows.empty()) return true;
+    if (group && !group->tabs.empty()) {
+        show_tab(state, group.get(), group->selected);
+    } else {
+        state->active_window = state->windows[0];
+    }
+    return false;
 }
 
 // ---- Split-pane management -------------------------------------------------
@@ -1602,9 +1721,10 @@ struct RendererRestore {
     std::string video_path;
 };
 
-// The first half of recreate_renderer_for_hdr_console(): the renderer and
-// everything made against it go; the window is left without one.
-static RendererRestore release_window_renderer(AppState* state, TerminalWindow* tw) {
+// Everything one tab made against its renderer goes (the renderer stays):
+// release_window_renderer's first half, and all of it for a tab whose window's
+// renderer is going but is shared with other tabs.
+static RendererRestore release_tab_gpu(AppState* state, TerminalWindow* tw) {
     RendererRestore restore;
     restore.had_video = tw->has_video;
     restore.video_path = tw->video_path.empty() ? state->video_path : tw->video_path;
@@ -1620,7 +1740,7 @@ static RendererRestore release_window_renderer(AppState* state, TerminalWindow* 
     tw->user_shader.cleanup();
     release_image_background(tw);
     tw->font_manager.cleanup();
-#if defined(_WIN32)
+#if defined(SINK_OWN_TITLE_BAR)
     tw->title_font.cleanup();  // reloaded against the new renderer by render_title_bar
     tw->title_font_renderer = nullptr;
 #endif
@@ -1630,8 +1750,12 @@ static RendererRestore release_window_renderer(AppState* state, TerminalWindow* 
     for (Pane* pane : all_panes(tw)) {
         pane->lock()->images().release_textures();
     }
+    return restore;
+}
 
-#if defined(_WIN32)
+// The window's renderer goes (after release_tab_gpu for every tab using it).
+static void destroy_window_renderer(TerminalWindow* tw) {
+#if defined(SINK_OWN_TITLE_BAR)
     // The composition visual holds the old swapchain and, through it, the
     // old Direct3D device: it goes first (win_frame::unbind_swapchain).
     win_frame::unbind_swapchain(tw->window);
@@ -1640,26 +1764,26 @@ static RendererRestore release_window_renderer(AppState* state, TerminalWindow* 
         SDL_DestroyRenderer(tw->renderer);
         tw->renderer = nullptr;
     }
+}
+
+// The first half of recreate_renderer_for_hdr_console(): the renderer and
+// everything made against it go; the window is left without one. For a
+// window with one tab (see recreate_renderer_for_hdr_console for more).
+static RendererRestore release_window_renderer(AppState* state, TerminalWindow* tw) {
+    const RendererRestore restore = release_tab_gpu(state, tw);
+    destroy_window_renderer(tw);
     return restore;
 }
+
+static void rebuild_tab_gpu(AppState* state, TerminalWindow* tw, bool want_linear_colorspace,
+                            const RendererRestore& restore);
 
 // The second half: a new renderer for the window, with everything on it.
 static bool rebuild_window_renderer(AppState* state, TerminalWindow* tw, bool want_linear_colorspace,
                                     const RendererRestore& restore) {
     bool degraded = false; // set if the requested colorspace had to be dropped
-    const bool had_video = restore.had_video;
-    const std::string& video_path_to_reopen = restore.video_path;
 
-    if (want_linear_colorspace) {
-        SDL_PropertiesID props = SDL_CreateProperties();
-        SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, tw->window);
-        SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, SDL_GPU_RENDERER);
-        SDL_SetNumberProperty(props, SDL_PROP_RENDERER_CREATE_OUTPUT_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB_LINEAR);
-        tw->renderer = SDL_CreateRendererWithProperties(props);
-        SDL_DestroyProperties(props);
-    } else {
-        tw->renderer = SDL_CreateRenderer(tw->window, SDL_GPU_RENDERER);
-    }
+    tw->renderer = create_window_renderer(tw->window, want_linear_colorspace);
 
     // Returning here with tw->renderer left null would be fatal in a way
     // that doesn't look fatal: every SDL_Render* call in the frame loop
@@ -1675,7 +1799,7 @@ static bool rebuild_window_renderer(AppState* state, TerminalWindow* tw, bool wa
         want_linear_colorspace = false;
         tw->hdr_console_enabled = false;
         degraded = true;
-        tw->renderer = SDL_CreateRenderer(tw->window, SDL_GPU_RENDERER);
+        tw->renderer = create_window_renderer(tw->window, false);
     }
 
     if (!tw->renderer) {
@@ -1685,6 +1809,19 @@ static bool rebuild_window_renderer(AppState* state, TerminalWindow* tw, bool wa
 
     SDL_SetRenderVSync(tw->renderer, 1);
     keep_linear_output_encoded(tw->renderer, tw->window);
+    rebuild_tab_gpu(state, tw, want_linear_colorspace, restore);
+
+    // False if the fallback above had to drop the requested colorspace --
+    // the window is drawable, but hdr console is not actually on.
+    return !degraded;
+}
+
+// What release_tab_gpu let go of, made again against the tab's (new)
+// renderer.
+static void rebuild_tab_gpu(AppState* state, TerminalWindow* tw, bool want_linear_colorspace,
+                            const RendererRestore& restore) {
+    const bool had_video = restore.had_video;
+    const std::string& video_path_to_reopen = restore.video_path;
     tw->hue_shift.init(tw->renderer, want_linear_colorspace);
     tw->background_shader.init(tw->renderer, want_linear_colorspace);
     tw->crt_shader.init(tw->renderer, want_linear_colorspace);
@@ -1713,15 +1850,28 @@ static bool rebuild_window_renderer(AppState* state, TerminalWindow* tw, bool wa
 #if defined(__APPLE__)
     enable_macos_window_vibrancy(tw->window, tw->vibrancy_enabled);
 #endif
-
-    // False if the fallback above had to drop the requested colorspace --
-    // the window is drawable, but hdr console is not actually on.
-    return !degraded;
 }
 
+// Where tabs share a window, its renderer is all of theirs: every tab lets go
+// of it, one new one is made, and every tab is set up on it again, with the
+// same HDR text setting (it's the renderer's colorspace, so per window).
 static bool recreate_renderer_for_hdr_console(AppState* state, TerminalWindow* tw, bool want_linear_colorspace) {
-    const RendererRestore restore = release_window_renderer(state, tw);
-    return rebuild_window_renderer(state, tw, want_linear_colorspace, restore);
+    const std::vector<TerminalWindow*> tabs =
+        tw->group && !tw->group->tabs.empty() ? tw->group->tabs : std::vector<TerminalWindow*>{ tw };
+    std::vector<RendererRestore> restores;
+    for (TerminalWindow* t : tabs) restores.push_back(release_tab_gpu(state, t));
+    destroy_window_renderer(tabs[0]);
+    for (TerminalWindow* t : tabs) t->renderer = nullptr;
+
+    tabs[0]->hdr_console_enabled = want_linear_colorspace;
+    const bool applied = rebuild_window_renderer(state, tabs[0], want_linear_colorspace, restores[0]);
+    if (!tabs[0]->renderer) return false;
+    for (size_t i = 1; i < tabs.size(); ++i) {
+        tabs[i]->renderer = tabs[0]->renderer;
+        tabs[i]->hdr_console_enabled = tabs[0]->hdr_console_enabled;  // off, if it had to fall back
+        rebuild_tab_gpu(state, tabs[i], tabs[0]->hdr_console_enabled, restores[i]);
+    }
+    return applied;
 }
 
 #if defined(_WIN32)
@@ -2207,10 +2357,23 @@ static void run_binding(AppState* state, TerminalWindow* tw, const keybindings::
     else if (a == "zoom_pane") set_zoom_pane_requested(true);
     else if (a == "broadcast_input") set_toggle_broadcast_requested(true);
     else if (a == "full_screen") SDL_SetWindowFullscreen(tw->window, !(SDL_GetWindowFlags(tw->window) & SDL_WINDOW_FULLSCREEN));
+#if defined(SINK_SHARED_TAB_WINDOWS)
+    // The window's own tabs; 9 or more is the last, as on macOS.
+    else if (a == "next_tab" || a == "previous_tab") {
+        const int n = static_cast<int>(tw->group->tabs.size());
+        if (n > 1) show_tab(state, tw->group.get(), ((tw->group->selected + (a == "next_tab" ? 1 : -1)) % n + n) % n);
+    }
+    else if (a == "select_last_tab") show_tab(state, tw->group.get(), static_cast<int>(tw->group->tabs.size()) - 1);
+    else if (a.compare(0, 11, "select_tab_") == 0) {
+        const int index = std::atoi(a.c_str() + 11);
+        show_tab(state, tw->group.get(), index >= 9 ? static_cast<int>(tw->group->tabs.size()) - 1 : index - 1);
+    }
+#else
     else if (a == "next_tab") select_adjacent_native_tab(tw->window, 1);
     else if (a == "previous_tab") select_adjacent_native_tab(tw->window, -1);
     else if (a == "select_last_tab") select_native_tab(tw->window, 9);
     else if (a.compare(0, 11, "select_tab_") == 0) select_native_tab(tw->window, std::atoi(a.c_str() + 11));
+#endif
 }
 
 // SDL3 Application initialization entry point
@@ -2378,7 +2541,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
     // pasted as it is. Drops on Settings aren't ours.
     if (event->type == SDL_EVENT_DROP_FILE || event->type == SDL_EVENT_DROP_TEXT) {
         for (TerminalWindow* tw : state->windows) {
-            if (!tw->window || SDL_GetWindowID(tw->window) != event->drop.windowID) continue;
+            if (!tw->window || SDL_GetWindowID(tw->window) != event->drop.windowID || !tab_is_shown(tw)) continue;
             if (!event->drop.data || !*event->drop.data) break;
             Pane* pane = pane_at(tw, event->drop.x, event->drop.y);
             if (!pane) pane = tw->focused;
@@ -2409,15 +2572,8 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
     }
 
     // Identify target Terminal Window
-    TerminalWindow* target_tw = nullptr;
-    if (win_id != 0) {
-        for (auto* tw : state->windows) {
-            if (tw->window && SDL_GetWindowID(tw->window) == win_id) {
-                target_tw = tw;
-                break;
-            }
-        }
-    }
+    // (the tab it's showing, where tabs share a window)
+    TerminalWindow* target_tw = win_id != 0 ? shown_tab_for(state, win_id) : nullptr;
 
     if (!target_tw) {
         target_tw = state->active_window;
@@ -2427,11 +2583,13 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
         return SDL_APP_CONTINUE;
     }
 
-#if defined(_WIN32)
+#if defined(SINK_OWN_TITLE_BAR)
     // While the menu is open it has the pointer and the keyboard.
     for (TerminalWindow* tw : state->windows) {
         if (tw->menu.open && route_menu_event(state, tw, event, win_id)) return SDL_APP_CONTINUE;
     }
+    // The window buttons, where sink handles them (Linux).
+    if (target_tw && win_frame::caption_event(target_tw->window, *event)) return SDL_APP_CONTINUE;
     if (tab_strip_event(state, target_tw, event)) return SDL_APP_CONTINUE;
 #endif
 
@@ -2440,7 +2598,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
         bool gained = (event->type == SDL_EVENT_WINDOW_FOCUS_GAINED);
         SDL_WindowID focus_win_id = event->window.windowID;
         for (auto* tw : state->windows) {
-            if (!tw->window || SDL_GetWindowID(tw->window) != focus_win_id) continue;
+            if (!tw->window || SDL_GetWindowID(tw->window) != focus_win_id || !tab_is_shown(tw)) continue;
             if (gained) state->active_window = tw;
             // Focus reporting (DECSET 1004): CSI I on gain, CSI O on loss.
             // Sent per pane, since each runs its own program and enables the
@@ -2715,7 +2873,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
             // interrupts a fling selects the row the scroll was heading for
             // rather than the one under the pointer.
             target_tw->fpane().lock()->snap_scroll_view();
-#if defined(_WIN32)
+#if defined(SINK_OWN_TITLE_BAR)
             // Right-clicking the title bar's +: the shells to open a tab in,
             // as Windows Terminal's arrow beside its + offers.
             if (event->button.button == SDL_BUTTON_RIGHT && event->button.y < get_top_offset_pts(target_tw) &&
@@ -2742,14 +2900,20 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
                 // falling through into text selection with a garbage
                 // negative row.
                 if (my < top_offset_pts) {
-#if defined(_WIN32)
+#if defined(SINK_OWN_TITLE_BAR)
                     // Only sink's own controls in the strip reach here; the
-                    // rest is the window's caption (win_frame.cpp).
+                    // rest is the window's caption (win_frame.cpp), except
+                    // on Linux the second press of a double click on it
+                    // (sink's SDL patch), which maximizes below.
                     click_title_bar(state, target_tw, mx, my);
 #endif
                     if (event->button.clicks == 2) {
 #if defined(__APPLE__)
                         zoom_macos_window(target_tw->window);
+#elif defined(__linux__)  // Windows does this itself, on its caption
+                        if (title_bar::hit(target_tw->title_layout, mx, my) == title_bar::Hit::None) {
+                            zoom_macos_window(target_tw->window);
+                        }
 #endif
                     }
                     return SDL_APP_CONTINUE;
@@ -3154,25 +3318,28 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
         }
     } else if (event->type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
         if (event->window.windowID == SDL_GetWindowID(target_tw->window)) {
-            auto it = std::find(state->windows.begin(), state->windows.end(), target_tw);
-            if (it != state->windows.end()) {
-                state->windows.erase(it);
-            }
-            destroy_terminal_window(target_tw);
-            if (state->windows.empty()) {
-                return SDL_APP_SUCCESS;
-            }
-            state->active_window = state->windows[0];
+            // Closing the window closes all of its tabs.
+            const std::vector<TerminalWindow*> closing =
+                target_tw->group ? target_tw->group->tabs : std::vector<TerminalWindow*>{ target_tw };
+            bool quit = false;
+            for (TerminalWindow* tw : closing) quit = close_terminal_window(state, tw);
+            if (quit) return SDL_APP_SUCCESS;
         }
     } else if (event->type == SDL_EVENT_WINDOW_RESIZED) {
         if (event->window.windowID == SDL_GetWindowID(target_tw->window)) {
             int w = event->window.data1;
             int h = event->window.data2;
             if (w > 0 && h > 0) {
-                target_tw->pending_w = w;
-                target_tw->pending_h = h;
-                target_tw->has_pending_resize = true;
-                target_tw->last_resize_event_time = SDL_GetTicks();
+                // Every tab of the window, so the hidden ones' shells hear
+                // of it too.
+                const std::vector<TerminalWindow*> tabs =
+                    target_tw->group ? target_tw->group->tabs : std::vector<TerminalWindow*>{ target_tw };
+                for (TerminalWindow* tw : tabs) {
+                    tw->pending_w = w;
+                    tw->pending_h = h;
+                    tw->has_pending_resize = true;
+                    tw->last_resize_event_time = SDL_GetTicks();
+                }
             }
         }
     } else if (event->type == SDL_EVENT_USER) {
@@ -3404,6 +3571,13 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
                 state->active_window = tw;
             }
             free(name);
+        } else if (event->user.code == kCloseTabEvent) {
+            // Only if it's still open: two closes can be queued for one tab.
+            TerminalWindow* tab = static_cast<TerminalWindow*>(event->user.data1);
+            if (std::find(state->windows.begin(), state->windows.end(), tab) != state->windows.end() &&
+                close_terminal_window(state, tab)) {
+                return SDL_APP_SUCCESS;
+            }
         } else if (event->user.code == 16) { // File menu: New Tab with Preset
             char* name = (char*)event->user.data1;
             std::cout << "Menu Event: new tab with preset '" << name << "'" << std::endl;
@@ -3479,9 +3653,12 @@ static void set_input_broadcasting(AppState* state, bool on) {
 static void sync_window_title(AppState* state, TerminalWindow* tw) {
     std::string want = state->input_broadcasting ? "\u26A0\uFE0E broadcasting \u00B7 " + tw->shell_title
                                                  : tw->shell_title;
-    if (want != tw->shown_title) {
+    tw->shown_title = want;  // what its tab says
+    // The window's title is its shown tab's.
+    TabGroup* group = tw->group.get();
+    if (tab_is_shown(tw) && (!group || group->title != want)) {
         SDL_SetWindowTitle(tw->window, want.c_str());
-        tw->shown_title = want;
+        if (group) group->title = want;
     }
 }
 
@@ -3528,7 +3705,7 @@ static void render_broadcast_marker(TerminalWindow* tw, const Pane& pane) {
     SDL_SetTextureColorMod(tw->font_manager.get_atlas_texture(), 255, 255, 255);
 }
 
-#if defined(_WIN32)
+#if defined(SINK_OWN_TITLE_BAR)
 // The TerminalWindow behind an SDL window, or null.
 static TerminalWindow* terminal_window_for(AppState* state, SDL_Window* window) {
     for (TerminalWindow* tw : state->windows) {
@@ -3537,19 +3714,64 @@ static TerminalWindow* terminal_window_for(AppState* state, SDL_Window* window) 
     return nullptr;
 }
 
+// The tabs of `tw`'s window, in the strip's order, and which is showing:
+// the group's own, where tabs share a window, or the windows win_frame groups
+// (Windows, for now; an entry is null for a window sink hasn't listed yet).
+static std::vector<TerminalWindow*> window_tabs(AppState* state, TerminalWindow* tw, int* selected = nullptr) {
+#if defined(SINK_SHARED_TAB_WINDOWS)
+    (void)state;
+    if (selected) *selected = tw->group->selected;
+    return tw->group->tabs;
+#else
+    std::vector<TerminalWindow*> tabs;
+    for (SDL_Window* w : win_frame::tabs_of(tw->window, selected)) tabs.push_back(terminal_window_for(state, w));
+    return tabs;
+#endif
+}
+
+// Shows the index-th tab (0-based) of `tw`'s window.
+static void select_window_tab(AppState* state, TerminalWindow* tw, int index) {
+#if defined(SINK_SHARED_TAB_WINDOWS)
+    if (index != tw->group->selected) show_tab(state, tw->group.get(), index);
+#else
+    (void)state;
+    win_frame::select_tab(tw->window, index);
+#endif
+}
+
+// Moves a tab along `tw`'s window's strip; the one showing stays showing.
+static void move_window_tab(TerminalWindow* tw, int from, int to) {
+#if defined(SINK_SHARED_TAB_WINDOWS)
+    std::vector<TerminalWindow*>& tabs = tw->group->tabs;
+    const int n = static_cast<int>(tabs.size());
+    if (from < 0 || from >= n || to < 0 || to >= n || from == to) return;
+    TerminalWindow* shown = tw->group->shown();
+    TerminalWindow* moving = tabs[from];
+    tabs.erase(tabs.begin() + from);
+    tabs.insert(tabs.begin() + to, moving);
+    tw->group->selected = static_cast<int>(std::find(tabs.begin(), tabs.end(), shown) - tabs.begin());
+#else
+    win_frame::move_tab(tw->window, from, to);
+#endif
+}
+
 // What a tab says for a window title. Console programs on Windows often set
 // their title to their own full path (PowerShell starts as
 // C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe); a tab shows
 // just the program's name for that. Any other title is kept as it is.
 static std::string tab_title(const std::string& title) {
+#if !defined(_WIN32)
+    return title;
+#else
     const bool absolute = title.size() > 3 && title[1] == ':' && (title[2] == '\\' || title[2] == '/');
     const bool exe = title.size() > 4 && _stricmp(title.c_str() + title.size() - 4, ".exe") == 0;
     if (!absolute || !exe) return title;
     const size_t sep = title.find_last_of("\\/");
     return title.substr(sep + 1, title.size() - sep - 1 - 4);
+#endif
 }
 
-// sink's title bar on Windows (title_bar.hpp): lays it out, tells Windows
+// sink's title bar (title_bar.hpp): lays it out, tells the window manager
 // which parts are which (win_frame.hpp), and draws it.
 static void render_title_bar(AppState* state, TerminalWindow* tw) {
     const float strip = get_top_offset_pts(tw);
@@ -3580,9 +3802,7 @@ static void render_title_bar(AppState* state, TerminalWindow* tw) {
     window_size_pts(tw->window, &w, &h);
     m.width = static_cast<float>(w);
     m.height = strip;
-    const std::vector<SDL_Window*> tabs = win_frame::tabs_of(tw->window, &m.selected);
-    for (SDL_Window* tab : tabs) {
-        const TerminalWindow* t = terminal_window_for(state, tab);
+    for (const TerminalWindow* t : window_tabs(state, tw, &m.selected)) {
         m.tab_titles.push_back(t ? tab_title(t->shown_title) : std::string("sink"));
     }
     m.focused = (SDL_GetWindowFlags(tw->window) & SDL_WINDOW_INPUT_FOCUS) != 0;
@@ -3613,20 +3833,28 @@ static void render_title_bar(AppState* state, TerminalWindow* tw) {
 // window of the group will do, since they're all in one place.
 struct TabDrag {
     bool active = false;
-    SDL_Window* window = nullptr;  // any tab of the group
+    TerminalWindow* tab = nullptr;  // any tab of the group, when it started
     int index = -1;                // where the dragged tab is now
     float press_x = 0.0f;
 };
 static TabDrag g_tab_drag;
 
-// Closes the index-th tab of `tw`'s group through the same event as closing
-// the window itself, so it goes the way every other close does.
-static void close_tab_at(TerminalWindow* tw, int index) {
-    const std::vector<SDL_Window*> tabs = win_frame::tabs_of(tw->window);
-    if (index < 0 || index >= static_cast<int>(tabs.size())) return;
+// Closes the index-th tab of `tw`'s group, through an event, so it happens
+// after the click that asked for it is done with the tab. Where each tab is
+// a window, the same event as closing that window, so it goes the way every
+// other close does.
+static void close_tab_at(AppState* state, TerminalWindow* tw, int index) {
+    const std::vector<TerminalWindow*> tabs = window_tabs(state, tw);
+    if (index < 0 || index >= static_cast<int>(tabs.size()) || !tabs[index]) return;
     SDL_Event e{};
+#if defined(SINK_SHARED_TAB_WINDOWS)
+    e.type = SDL_EVENT_USER;
+    e.user.code = kCloseTabEvent;
+    e.user.data1 = tabs[index];
+#else
     e.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
-    e.window.windowID = SDL_GetWindowID(tabs[index]);
+    e.window.windowID = SDL_GetWindowID(tabs[index]->window);
+#endif
     SDL_PushEvent(&e);
 }
 
@@ -3640,11 +3868,11 @@ static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float 
         set_new_tab_requested(true);
         break;
     case title_bar::Hit::Tab:
-        win_frame::select_tab(tw->window, tab);
-        g_tab_drag = { true, tw->window, tab, x };  // it may become a drag (tab_strip_event)
+        select_window_tab(state, tw, tab);
+        g_tab_drag = { true, tw, tab, x };  // it may become a drag (tab_strip_event)
         break;
     case title_bar::Hit::TabClose:
-        close_tab_at(tw, tab);
+        close_tab_at(state, tw, tab);
         break;
     case title_bar::Hit::Menu: {
         const SDL_FRect& b = tw->title_layout.menu;
@@ -3659,15 +3887,15 @@ static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float 
 // The strip's tabs, beyond clicks: a middle click closes one, as in every
 // browser, and a pressed tab can be dragged to another place. True when the
 // event was for that and goes no further.
-static bool tab_strip_event(AppState*, TerminalWindow* tw, SDL_Event* event) {
+static bool tab_strip_event(AppState* state, TerminalWindow* tw, SDL_Event* event) {
     if (!tw) return false;
     if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.button == SDL_BUTTON_MIDDLE &&
         event->button.y < get_top_offset_pts(tw)) {
         int tab = -1;
         const title_bar::Hit hit = title_bar::hit(tw->title_layout, event->button.x, event->button.y, &tab);
         if ((hit == title_bar::Hit::Tab || hit == title_bar::Hit::TabClose) &&
-            win_frame::tabs_of(tw->window).size() > 1) {
-            close_tab_at(tw, tab);
+            window_tabs(state, tw).size() > 1) {
+            close_tab_at(state, tw, tab);
             return true;
         }
         return false;
@@ -3678,8 +3906,11 @@ static bool tab_strip_event(AppState*, TerminalWindow* tw, SDL_Event* event) {
         return false;
     }
     if (event->type != SDL_EVENT_MOUSE_MOTION) return false;
-    if (!(event->motion.state & SDL_BUTTON_LMASK) ||
-        win_frame::tabs_of(tw->window) != win_frame::tabs_of(g_tab_drag.window)) {
+    // Still the same strip: the tab it started on may have closed since, so
+    // it's looked for rather than followed.
+    bool same_strip = false;
+    for (const TerminalWindow* t : window_tabs(state, tw)) same_strip = same_strip || t == g_tab_drag.tab;
+    if (!(event->motion.state & SDL_BUTTON_LMASK) || !same_strip) {
         g_tab_drag.active = false;  // let go somewhere sink didn't see, or another window
         return false;
     }
@@ -3690,7 +3921,7 @@ static bool tab_strip_event(AppState*, TerminalWindow* tw, SDL_Event* event) {
     for (int i = 0; i < static_cast<int>(slots.size()); ++i) {
         const SDL_FRect& s = slots[i];
         if (event->motion.x >= s.x && event->motion.x < s.x + s.w && i != g_tab_drag.index) {
-            win_frame::move_tab(tw->window, g_tab_drag.index, i);
+            move_window_tab(tw, g_tab_drag.index, i);
             g_tab_drag.index = i;
             break;
         }
@@ -3795,10 +4026,12 @@ static std::vector<title_bar::MenuItem> menu_items(AppState* state) {
         menu_item(state, "Close Tab", "close_tab"),
         menu_item(state, "Exit", "exit"),
     };
+#if defined(_WIN32)
     // Only a packaged sink can update itself (win_update.cpp).
     if (win_update::available()) {
         items.insert(items.end() - 1, menu_item(state, "Check for Updates…", "check_for_updates"));
     }
+#endif
     return items;
 }
 
@@ -3813,7 +4046,11 @@ static void run_menu_action(AppState* state, TerminalWindow* tw, const std::stri
             SDL_Event ev{};
             ev.type = SDL_EVENT_USER;
             ev.user.code = code;
+#if defined(_WIN32)
             ev.user.data1 = _strdup(action.c_str() + n);
+#else
+            ev.user.data1 = strdup(action.c_str() + n);
+#endif
             SDL_PushEvent(&ev);
             return;
         }
@@ -3829,10 +4066,12 @@ static void run_menu_action(AppState* state, TerminalWindow* tw, const std::stri
         }
         return;
     }
+#if defined(_WIN32)
     if (action == "check_for_updates") {
         win_update::check_now();
         return;
     }
+#endif
     if (action == "exit") {
         SDL_Event ev{};
         ev.type = SDL_EVENT_QUIT;
@@ -4275,18 +4514,9 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         }
     }
 
-    if (get_close_window_requested()) {
-        if (state->active_window) {
-            TerminalWindow* tw = state->active_window;
-            auto it = std::find(state->windows.begin(), state->windows.end(), tw);
-            if (it != state->windows.end()) {
-                state->windows.erase(it);
-            }
-            destroy_terminal_window(tw);
-            if (state->windows.empty()) {
-                return SDL_APP_SUCCESS;
-            }
-            state->active_window = state->windows[0];
+    if (get_close_window_requested()) {  // Close Tab: just the one
+        if (state->active_window && close_terminal_window(state, state->active_window)) {
+            return SDL_APP_SUCCESS;
         }
     }
 
@@ -4309,9 +4539,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             state->glass_roughness = rough;
             for (auto* tw : state->windows) {
                 tw->glass_roughness = rough;
-#if defined(__APPLE__) || defined(_WIN32)
                 set_macos_window_backdrop(tw->window, tw->backdrop == Backdrop::Frosted ? 1 : 0, rough);
-#endif
             }
             save_config(state);
         }
@@ -4379,6 +4607,8 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             state->hdr_console_enabled = hdr_console;
             bool all_applied = true;
             for (auto* tw : state->windows) {
+                // Once per window: it does all of a window's tabs.
+                if (!tab_is_shown(tw)) continue;
                 tw->hdr_console_enabled = hdr_console;
                 if (!recreate_renderer_for_hdr_console(state, tw, hdr_console)) {
                     all_applied = false;
@@ -4567,6 +4797,13 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         // SDL_Render* call below would silently no-op, presenting nothing and
         // leaving a black window that looks like a hang.
         if (!tw->renderer) continue;
+
+        // A tab another tab of its window is covering: its shells, timers and
+        // title are kept up above, but only the window's shown tab draws.
+        if (!tab_is_shown(tw)) {
+            sync_window_title(state, tw);
+            continue;
+        }
 
         int draw_w = 0, draw_h = 0;
         SDL_GetRenderOutputSize(tw->renderer, &draw_w, &draw_h);
@@ -4783,7 +5020,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             SDL_RenderFillRect(tw->renderer, &full_rect);
         }
 
-#if defined(_WIN32)
+#if defined(SINK_OWN_TITLE_BAR)
         // F. sink's title bar, over everything, the dissolve included: the
         // window's controls are there from the first frame.
         render_title_bar(state, tw);
@@ -4823,7 +5060,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         // its output is what's held (see kSyncBegin), so the text on screen
         // is always a finished update and the background keeps moving.
         SDL_RenderPresent(tw->renderer);
-#if defined(_WIN32)
+#if defined(SINK_OWN_TITLE_BAR)
         win_frame::presented(tw->window);  // a new window or tab appears once it has a frame
 #endif
     }
@@ -4858,4 +5095,9 @@ void SDL_AppQuit(void* appstate, SDL_AppResult result) {
         }
         delete state;
     }
+#if defined(__linux__)
+    // After every renderer made on it is gone.
+    if (g_shared_gpu) SDL_DestroyGPUDevice(g_shared_gpu);
+    g_shared_gpu = nullptr;
+#endif
 }

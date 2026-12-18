@@ -22,7 +22,7 @@
 #include <mutex>
 #if defined(_WIN32)
 #include "win_util.hpp"
-#else
+#elif defined(__APPLE__)
 #include <mach-o/dyld.h>
 #endif
 
@@ -79,6 +79,10 @@ static int64_t seek_cb(void* opaque, int64_t offset, int whence) {
 static std::string get_executable_dir() {
 #if defined(_WIN32)
     return win::executable_dir();
+#elif defined(__linux__)
+    std::error_code ec;
+    const std::filesystem::path p = std::filesystem::read_symlink("/proc/self/exe", ec);
+    return ec ? std::string(".") : p.parent_path().string();
 #else
     char path[1024];
     uint32_t size = sizeof(path);
@@ -98,7 +102,8 @@ static std::string resolve_splash_path() {
         exe_dir + "/../demo/splash.dat",
         exe_dir + "/../../demo/splash.dat",
         exe_dir + "/../Resources/demo/splash.dat",
-        exe_dir + "/resources/demo/splash.dat"  // Windows (platform_win.cpp)
+        exe_dir + "/resources/demo/splash.dat",  // Windows, and Linux builds
+        exe_dir + "/../share/sink/demo/splash.dat"  // Linux installs and the AppImage
     };
 
     for (const auto& p : candidates) {

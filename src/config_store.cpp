@@ -13,6 +13,7 @@
 #include <map>
 #include <sstream>
 #include <sys/stat.h>
+#include "stat_mtime.hpp"
 #if defined(_WIN32)
 #include "win_util.hpp"
 #else
@@ -139,7 +140,7 @@ ConfigStore::FileStamp ConfigStore::stamp_of(const std::string& path) {
     struct stat st;
     if (stat(path.c_str(), &st) != 0) return s;
     s.exists = true;
-    s.mtime_ns = static_cast<int64_t>(st.st_mtimespec.tv_sec) * 1000000000 + st.st_mtimespec.tv_nsec;
+    s.mtime_ns = stat_mtime_ns(st);
     s.size = static_cast<int64_t>(st.st_size);
     s.inode = static_cast<uint64_t>(st.st_ino);
 #endif

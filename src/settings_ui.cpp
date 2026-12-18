@@ -8,9 +8,7 @@
 #include <algorithm>
 #include <SDL3_image/SDL_image.h>
 
-#if defined(__APPLE__) || defined(_WIN32)  // platform_win.cpp on Windows
-#include "macos_menu.h"
-#endif
+#include "macos_menu.h"  // platform_win.cpp on Windows, platform_linux.cpp on Linux
 #if defined(_WIN32)
 #include "win_frame.hpp"
 #endif
@@ -128,14 +126,13 @@ bool SettingsUI::open(SDL_Window* parent_window) {
     // Load SVG logo textures
     std::string sink_logo_path = "logos/sinklogo.svg";
     std::string rain_logo_path = "logos/rainlogo.svg";
-#if defined(__APPLE__) || defined(_WIN32)  // the app's resources (platform_win.cpp on Windows)
+    // The app's resources (get_bundle_resource_path, per platform).
     std::string resolved_sink = get_bundle_resource_path("sinklogo.svg");
     FILE* f_sl = fopen(resolved_sink.c_str(), "r");
     if (f_sl) { fclose(f_sl); sink_logo_path = resolved_sink; }
     std::string resolved_rain = get_bundle_resource_path("rainlogo.svg");
     FILE* f_rl = fopen(resolved_rain.c_str(), "r");
     if (f_rl) { fclose(f_rl); rain_logo_path = resolved_rain; }
-#endif
 
     sink_logo_ = IMG_LoadTexture(renderer_, sink_logo_path.c_str());
     if (sink_logo_) {

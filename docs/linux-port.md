@@ -1,0 +1,170 @@
+# sink on Linux
+
+The plan for bringing sink to x86_64 Linux, and where it stands. As with
+Windows, the goal is the whole macOS feature set, using Linux conventions
+wherever macOS ones show through today. sink's own UI (settings, the colour
+picker, sinkdemo) stays the same everywhere.
+
+## Decisions
+
+- **One codebase**, as on Windows. Platform code sits behind the existing
+  interfaces, in `*_linux.cpp` files where there's a lot of it
+  (`platform_linux.cpp` implements `macos_menu.h`), or `#if defined(__linux__)`
+  where the difference is a few lines. macOS and Windows keep building at
+  every step.
+- **Window chrome: sink's own title bar**, as Kady chose for Windows. Tabs,
+  the ☰ menu, the new-tab button and the window buttons, from
+  `title_bar.cpp`. GNOME on Wayland has no server-side decorations anyway, so
+  sink looks the same on every desktop. Moving and resizing go through SDL's
+  hit-test, which maps to `xdg_toplevel.move/resize` on Wayland and
+  `_NET_WM_MOVERESIZE` on X11.
+- **Tabs: one window per tab group, on Windows too.** Windows groups a
+  window per tab, showing one at a time in the same place, but Wayland
+  doesn't let an app place its windows ("wayland cannot position non-popup
+  windows"), so a tab switched to would land wherever the compositor put it.
+  Instead a group's tabs share one SDL window and renderer, and only the
+  selected tab draws; Windows moves onto the same model, so the two share
+  their tabs. macOS keeps AppKit's native tabs.
+- **Double-click on the title bar maximizes**, through a local SDL patch:
+  on Wayland a press on a draggable area goes to the compositor as a move
+  and SDL never reports it, so sink couldn't see the second click. The
+  patch is for sink's build only (`vendor/patches/`); SDL asks that
+  AI-written code not be contributed upstream, so it isn't sent there as
+  it stands.
+- **Display servers: Wayland and X11.** SDL handles both. Wayland is the main
+  target (fractional scaling, HDR through the colour-management protocol);
+  X11 has to keep working, natively and through XWayland.
+- **Dependencies: vendored and pinned**, as on macOS and Windows. The vendored
+  builds use the same versions, the same SHA-256s and sink's SDL patches. The
+  FFmpeg is the same LGPL decode-only one, because distro FFmpeg (Arch's
+  included) is a GPL build and can't ship with sink.
+- **Packaging:** an **AppImage** (one download for most distros, with the
+  vendored libraries inside) and an **AUR package**. Package managers call
+  sink **`rainsink`**; the command and the window are still `sink`. The app
+  ID (`.desktop` file, Wayland `app_id`, the icon's name) is
+  `com.rainmultimedia.sink`, as on macOS.
+- **Files:** `$XDG_CONFIG_HOME/sink` (`~/.config/sink`) holds `sink.toml`,
+  as it already does on macOS. Shell integration and the stub commands go in
+  `$XDG_DATA_HOME/sink`.
+- **Shaders:** the shared GLSL → SPIR-V path (`gpu_shader.cpp`) from the
+  Windows port. SDL picks Vulkan on Linux, which takes SPIR-V as it is, so no
+  cross-compiling is needed at run time.
+
+## Building
+
+```sh
+sudo pacman -S --needed cmake ninja nasm wayland-protocols   # Arch / CachyOS
+./build.sh
+ctest --test-dir build -LE integration
+```
+
+## Status
+
+Done:
+
+- [x] This plan.
+- [x] **Vendored dependencies build on Linux** (`./build.sh`, tested on
+      CachyOS). What differs from macOS is collected in `vendor/host.sh`,
+      which each `vendor/build_*.sh` sources: the core count, the target in
+      the stamps, the leak checks through `readelf` instead of `otool`, and
+      an `$ORIGIN` RUNPATH, so siblings find each other as they do through
+      `@loader_path`. The checks still run: FFmpeg is LGPL-2.1 with no X11,
+      HarfBuzz shapes with no glib, and every library in a prefix loads its
+      siblings from that prefix, not `/usr/lib`. SDL3 is built with Wayland,
+      X11 and Vulkan required, so a machine missing their headers fails
+      rather than building an SDL that can't open a window. FFmpeg has the
+      VAAPI hwaccels for H.264, HEVC, VP9 and AV1 (libva and libva-drm
+      only), with CUDA, NVDEC and VDPAU forced off. FreeType leaves out bzip2,
+      whose library is `libbz2.so.1.0` on Debian but `libbz2.so.1` on Fedora.
+      `build.sh` only sources `sdk_env.sh` on macOS.
+- [x] **It compiles.** The small differences: `st_mtimespec` is `st_mtim`
+      (`src/stat_mtime.hpp`), `forkpty` comes from `<pty.h>`, and the
+      executable's path from `/proc/self/exe`. The build copies `resources/`
+      beside the binary, as on Windows.
+- [x] **`platform_linux.cpp`:** the `macos_menu.h` interface. Request
+      flags, links through `SDL_OpenURL` (http/https/mailto only, as
+      elsewhere; xdg-open is exec'd, never run through a shell), full screen
+      and maximize, and resources from `resources/` beside the binary or
+      `../share/sink/` in an install. Menus, tabs, backdrops, the badge and
+      printing are no-ops for now.
+- [x] **Video on VAAPI:** `video_engine.cpp` asks for VAAPI on Linux, for
+      the same four codecs as Windows (no ProRes in hardware). The pool video
+      decodes on the GPU.
+- [x] **First light** on KDE Plasma (Wayland): the shell at the prompt over
+      the pool video, and `sinkdemo`, as on macOS. The desktop's own title
+      bar, for now. X11 not tried yet.
+- [x] **sink's title bar on Linux** (`src/win_frame_linux.cpp`), the
+      title bar and menu code from Windows (`title_bar.cpp`) now shared
+      through `SINK_OWN_TITLE_BAR` (`src/own_title_bar.hpp`). The window is
+      borderless, and SDL's hit-test tells the window manager what's what:
+      the strip drags, a 6pt band inside the edges resizes, and the tabs,
+      menu, + and the window buttons are sink's. sink handles the window
+      buttons itself (`win_frame::caption_event`), acting on release over the
+      one pressed, as Windows does. Double-click on the strip maximizes,
+      through `vendor/patches/sdl3-draggable-double-click.patch`. Tabs are
+      still a window each, until the tab rework.
+- [x] **One GPU device for every window** (`create_window_renderer` in
+      `main.cpp`). SDL makes a GPU device, a Vulkan instance, per renderer,
+      and with NVIDIA's driver (620.85) on Wayland, destroying one window's
+      device crashed every other window on its next present, inside
+      `vkAcquireNextImageKHR`: closing any window took sink down. A 30-line
+      SDL program does the same, so it isn't sink's; X11 is unaffected. With
+      every renderer made on one shared device it doesn't happen. Settings
+      has SDL's OpenGL renderer and closes safely beside them.
+- [x] **Tabs share their window** (`TabGroup` in `app_state.hpp`,
+      `SINK_SHARED_TAB_WINDOWS` in `own_title_bar.hpp`), on Linux. Every tab
+      is still a `TerminalWindow`, with its own panes, video, shaders and
+      fonts, but a window's tabs draw through its one SDL window and
+      renderer, and only the shown tab draws or gets the window's events;
+      the others keep reading their shells and are told of resizes. Closing
+      the window closes all of its tabs; Close Tab, a tab's x and a middle
+      click close one, and the next tab along shows in its place. The
+      renderer goes with the last tab. HDR text is per window, since it's
+      the renderer's colorspace: a new tab takes its window's, and toggling
+      it rebuilds the renderer once for every tab. Next/previous tab and
+      Ctrl+Alt+1-9, and dragging tabs along the strip, work on the window's
+      own tabs. Tested by a temporary hook (removed): three tabs, switching,
+      HDR on and off, closing the middle tab, closing the window, and two
+      windows with one closed, under AddressSanitizer as well, with no errors.
+- [x] Unit tests: everything passes except the picture-decoding test in
+      `ansi_parser`, which needs step 8.
+
+Next, roughly in order:
+
+5. **Windows onto shared tab windows:** define `SINK_SHARED_TAB_WINDOWS` on
+   Windows and drop `win_frame.cpp`'s grouping of a window per tab (its
+   `add_tab`, `select_tab`, `move_tab`, `tabs_of`, and `presented`'s waiting
+   for a tab to draw), keeping the frame, hit-testing and swapchain. Needs a
+   Windows build and test. Then New Tab with Shell from `/etc/shells` on
+   Linux.
+6. **Shortcuts:** Linux defaults after the Windows set (Ctrl+Shift for sink's
+   commands), and checking what GNOME and KDE reserve.
+7. **Fonts:** fontconfig in place of CoreText/DirectWrite, both for lookup
+   by name and for the fallback chain (Noto for CJK, symbols and colour
+   emoji).
+8. **Pictures:** SDL3_image for decoding, plus EXIF orientation and ICC → sRGB
+   (lcms2) to match macOS and Windows.
+9. **Video:** VAAPI decoding through the CPU first; then keep frames on the
+   GPU (Vulkan interop, like `video_d3d12.cpp`) if it's worth it.
+10. **Scaling:** Wayland fractional scaling and X11 `Xft.dpi`, with points kept
+    the same as on macOS.
+11. **Transparency:** clear glass through the Vulkan swapchain's alpha;
+    frosted glass on KDE through `org_kde_kwin_blur`. Other compositors get
+    clear glass.
+12. **HDR:** through SDL on Wayland compositors that support
+    `wp_color_management_v1` (KDE 6.x, recent GNOME).
+13. **Printing:** text through CUPS, or a PDF to `xdg-open`.
+14. **Packaging:** the AppImage (with AppImageUpdate/zsync for updates, in
+    place of Sparkle) and the `rainsink` PKGBUILD for the AUR. Sparkle and
+    WinSparkle don't apply; AUR users update through their package manager.
+15. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
+
+## Open problems
+
+- **Hidden tabs keep decoding their video.** A tab behind another still has
+  its background playing, on the GPU: pause it while hidden, and pick up
+  again when shown.
+- **Backdrops with shared windows.** The clear and frosted glass are per
+  window, but presets are per tab, so a window should take its shown tab's
+  backdrop: `show_tab` sets it, but the Settings loops that set it on every
+  tab would let a hidden one win. No-ops on Linux until transparency.

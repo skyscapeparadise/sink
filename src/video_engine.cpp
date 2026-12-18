@@ -7,13 +7,17 @@ extern "C" {
 }
 
 // The platform's hardware decoder for frames that go through the CPU:
-// VideoToolbox on macOS, D3D11VA on Windows, returned by
+// VideoToolbox on macOS, D3D11VA on Windows, VAAPI on Linux, returned by
 // av_hwframe_transfer_data. On Windows, D3D12VA (video_d3d12.hpp) comes first
 // and keeps frames on the GPU; D3D11VA is what's left when it can't.
 #if defined(_WIN32)
 static constexpr AVHWDeviceType kHwDevice = AV_HWDEVICE_TYPE_D3D11VA;
 static constexpr AVPixelFormat kHwPixelFormat = AV_PIX_FMT_D3D11;
 static constexpr const char* kHwName = "D3D11VA";
+#elif defined(__linux__)
+static constexpr AVHWDeviceType kHwDevice = AV_HWDEVICE_TYPE_VAAPI;
+static constexpr AVPixelFormat kHwPixelFormat = AV_PIX_FMT_VAAPI;
+static constexpr const char* kHwName = "VAAPI";
 #else
 static constexpr AVHWDeviceType kHwDevice = AV_HWDEVICE_TYPE_VIDEOTOOLBOX;
 static constexpr AVPixelFormat kHwPixelFormat = AV_PIX_FMT_VIDEOTOOLBOX;
@@ -21,10 +25,10 @@ static constexpr const char* kHwName = "VideoToolbox";
 #endif
 
 // Codecs the hardware decoder takes (vendor/build_ffmpeg*.sh enables exactly
-// these hwaccels). Windows has no ProRes decoder in hardware, but does have
-// VP9 and AV1 on any recent GPU.
+// these hwaccels). Windows and Linux (VAAPI) have no ProRes decoder in
+// hardware, but do have VP9 and AV1 on any recent GPU.
 static bool hw_decodes(AVCodecID id) {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
     return id == AV_CODEC_ID_H264 || id == AV_CODEC_ID_HEVC || id == AV_CODEC_ID_VP9 || id == AV_CODEC_ID_AV1;
 #else
     return id == AV_CODEC_ID_H264 || id == AV_CODEC_ID_HEVC || id == AV_CODEC_ID_PRORES;

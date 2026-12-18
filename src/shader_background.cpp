@@ -4,6 +4,7 @@
 #include "user_shader.hpp"
 
 #include <sys/stat.h>
+#include "stat_mtime.hpp"
 #if defined(_WIN32)
 #include "win_util.hpp"
 #endif
@@ -28,7 +29,7 @@ int64_t mtime_of(const std::string& path) {
 #else
     struct stat st;
     if (stat(path.c_str(), &st) != 0) return 0;
-    return static_cast<int64_t>(st.st_mtimespec.tv_sec) * 1000000000 + st.st_mtimespec.tv_nsec;
+    return stat_mtime_ns(st);
 #endif
 }
 

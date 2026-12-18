@@ -414,6 +414,9 @@ bool is_maximized(SDL_Window* window) {
     return hwnd && IsZoomed(hwnd);
 }
 
+// Windows handles the caption buttons itself (WM_NCHITTEST says where they are).
+bool caption_event(SDL_Window*, const SDL_Event&) { return false; }
+
 void add_tab(SDL_Window* parent, SDL_Window* child) {
     if (!parent || !child) return;
     std::shared_ptr<Group> group = group_of(parent);

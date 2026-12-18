@@ -1,6 +1,7 @@
 #pragma once
 
-// sink's own title bar on Windows (win_frame.cpp): the window's content runs
+// sink's own title bar on Windows (win_frame.cpp) and Linux
+// (win_frame_linux.cpp): the window's content runs
 // up into the title bar, where sink draws its tabs, menu button and the
 // minimize/maximize/close buttons (title_bar.cpp). Windows still does the
 // window management -- dragging, double-click to maximize, Aero Snap, resize
@@ -11,9 +12,18 @@
 // own. As on macOS, each tab is a window of its own; the group shows one at a
 // time, at one position and size, and sink draws the strip of tabs.
 //
+// On Linux the window manager does the same through SDL's hit-test
+// (xdg_toplevel move and resize on Wayland, _NET_WM_MOVERESIZE on X11):
+// dragging, the resize edges (the window has no border of its own), and
+// double-click to maximize (sink's SDL patch
+// sdl3-draggable-double-click.patch). The window buttons are sink's to
+// handle there (caption_event).
+//
 // Everything here runs on the main thread (SDL's window procedure does).
 
-#if defined(_WIN32)
+#include "own_title_bar.hpp"
+
+#if defined(SINK_OWN_TITLE_BAR)
 
 #include <SDL3/SDL.h>
 
@@ -44,6 +54,12 @@ void set_layout(SDL_Window* window, float strip_height,
 Caption hovered(SDL_Window* window);
 Caption pressed(SDL_Window* window);
 bool is_maximized(SDL_Window* window);
+
+// A mouse event over `window`'s caption buttons, which sink handles itself
+// on Linux: hover, press, and minimize/maximize/close on release over the
+// pressed one. True when it was for them and goes no further. Always false
+// on Windows, whose window manager handles them (hit-testing).
+bool caption_event(SDL_Window* window, const SDL_Event& event);
 
 // ---- tab groups ----------------------------------------------------------------
 
@@ -88,4 +104,4 @@ void set_blur(SDL_Window* window, bool on);
 
 } // namespace win_frame
 
-#endif // _WIN32
+#endif // SINK_OWN_TITLE_BAR

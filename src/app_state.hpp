@@ -9,6 +9,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <algorithm>
 #include <string>
 #include <thread>
 #include <vector>
@@ -27,7 +28,8 @@
 #include "video_engine.hpp"
 #include "key_bindings.hpp"
 #include "keybindings.hpp"
-#if defined(_WIN32)
+#include "own_title_bar.hpp"
+#if defined(SINK_OWN_TITLE_BAR)
 #include "title_bar.hpp"
 #endif
 
@@ -180,9 +182,33 @@ struct PaneNode {
     bool is_leaf() const { return pane != nullptr; }
 };
 
+struct TerminalWindow;
+
+// A window and its tabs. Every TerminalWindow (a tab) is in one. Where tabs
+// share their window (SINK_SHARED_TAB_WINDOWS), the group's tabs all draw
+// through the same SDL window and renderer, and only the selected one is
+// drawn or gets the window's events. Elsewhere a group is one window with one
+// tab: macOS groups its windows as native tabs, and Windows (for now) groups
+// a window per tab in win_frame.
+struct TabGroup {
+    SDL_Window* window = nullptr;
+    std::vector<TerminalWindow*> tabs;  // in the strip's order
+    int selected = 0;
+    std::string title;  // last given to the window
+
+    TerminalWindow* shown() const {
+        if (tabs.empty()) return nullptr;
+        return tabs[static_cast<size_t>(std::clamp(selected, 0, static_cast<int>(tabs.size()) - 1))];
+    }
+};
+
 struct TerminalWindow {
+    // The window it draws into, and the renderer. Shared by every tab of the
+    // window where tabs share one (see TabGroup); then the renderer goes
+    // with the last of them.
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
+    std::shared_ptr<TabGroup> group;
     FontManager font_manager;
     VideoEngine video_engine;
 
@@ -310,7 +336,7 @@ struct TerminalWindow {
     // fire SDL_EVENT_WINDOW_RESIZED, so it's polled once a frame instead.
     float last_top_offset_pts = -1.0f;
 
-#if defined(_WIN32)
+#if defined(SINK_OWN_TITLE_BAR)
     // sink's own title bar (title_bar.hpp): its font, kept for the renderer
     // and size it was loaded for, and where everything in it was last laid
     // out, for clicks.
