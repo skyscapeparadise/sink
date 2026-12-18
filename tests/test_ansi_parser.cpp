@@ -2501,6 +2501,30 @@ static void test_input_anchor() {
         feed(p, g, "\x1b]133;C\x07");
         CHECK(!g.input_start(row, col));
     }
+    // fish's click_events=1 on 133;A: clicks go to the shell as SGR presses,
+    // counted in characters along the row, and Enter doesn't end the line
+    // (fish takes it as a new line in an unfinished command) -- 133;C does.
+    // A prompt mark without it turns it off again.
+    {
+        TerminalGrid g; g.resize(30, 5);
+        ANSIParser p;
+        feed(p, g, "\x1b]133;A;click_events=1\x07" "> " "\x1b]133;B\x07" "echo \xe6\x97\xa5x");
+        g.note_output_idle();
+        CHECK(g.shell_takes_clicks());
+        // "> echo " is 7 columns; the wide character takes 7 and 8, x is 9:
+        // the eighth character of the row, so column 9 (one-based) to fish.
+        CHECK(prompt_edit::click_payload(g, 0, 9) == "\x1b[<0;9;1M");
+        CHECK(prompt_edit::click_payload(g, 0, 8) == "\x1b[<0;8;1M");  // the right half: the character
+        g.note_user_submit();
+        int row = -1, col = -1;
+        CHECK(g.input_start(row, col) && row == 0 && col == 2);
+        feed(p, g, "\x1b]133;C;cmdline_url=echo\x07");
+        CHECK(!g.input_start(row, col));
+        feed(p, g, "\r\n\x1b]133;A\x07" "$ " "\x1b]133;B\x07");
+        CHECK(!g.shell_takes_clicks());
+        feed(p, g, "\x1b]133;A;cl=m;click_events=1;aid=7\x07");
+        CHECK(g.shell_takes_clicks());
+    }
     // Application cursor keys: clicks send the SS3 arrows a keypress would.
     {
         TerminalGrid g; g.resize(30, 5);

@@ -467,6 +467,11 @@ public:
     void mark_input_start();      // OSC 133;B
     void mark_command_output();   // OSC 133;C
     void set_line_length(int chars);  // OSC 6973;L=n
+    // The shell places its own cursor for a click on the line being edited,
+    // given the click as a mouse event (OSC 133;A's click_events=1, kitty's
+    // extension, which fish sends). Each prompt mark says it again.
+    void set_shell_takes_clicks(bool on) { shell_takes_clicks_ = on; }
+    bool shell_takes_clicks() const { return shell_takes_clicks_; }
 
     // Cells of an active row, or of a history row when `active_row` is
     // negative (-1 is the newest history line). Null past either end.
@@ -765,6 +770,8 @@ private:
     bool clipboard_dirty_ = false;
 
     std::string working_directory_;
+    bool shell_takes_clicks_ = false;
+    void end_input_line();  // note_user_submit, for certain
 
     // Queued shell replies; see queue_reply().
     int cell_px_w_ = 0;

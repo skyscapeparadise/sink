@@ -529,16 +529,19 @@ if(WIN32)
                          PROPERTIES LABELS integration TIMEOUT 900)
 else()
 add_test(NAME prompt_editing_zsh COMMAND prompt_editing_e2e --shell zsh)
-# bash 5 from Homebrew; the binary reports a skip and passes when it is absent
-# (macOS's own bash 3.2 cannot report its cursor to the test).
+# bash 4+: Homebrew's on macOS (its own 3.2 cannot report its cursor to the
+# test), the system's on Linux; the binary reports a skip and passes when it
+# is absent. fish likewise, wherever it's installed; it marks its own prompt,
+# so it has no integration run.
 add_test(NAME prompt_editing_bash COMMAND prompt_editing_e2e --shell bash)
+add_test(NAME prompt_editing_fish COMMAND prompt_editing_e2e --shell fish)
 # The same, with each shell started the way sink starts it by default: with
 # shell integration, against a scratch HOME of test dotfiles. Adds checks only
 # integration makes possible -- startup files loading exactly as without sink,
 # typing ahead of the prompt, autosuggestions, the reported directory.
 add_test(NAME prompt_editing_zsh_integration COMMAND prompt_editing_e2e --shell zsh --integration)
 add_test(NAME prompt_editing_bash_integration COMMAND prompt_editing_e2e --shell bash --integration)
-set_tests_properties(prompt_editing_zsh prompt_editing_bash
+set_tests_properties(prompt_editing_zsh prompt_editing_bash prompt_editing_fish
                      prompt_editing_zsh_integration prompt_editing_bash_integration
                      PROPERTIES LABELS integration TIMEOUT 900)
 endif()

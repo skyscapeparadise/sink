@@ -74,6 +74,13 @@ const char* const kBash4 = "/opt/homebrew/bin/bash";
 #else
 const char* const kBash4 = "/bin/bash";
 #endif
+// fish where it's installed: the system's on Linux, Homebrew's on macOS.
+const char* fish_path() {
+    for (const char* p : { "/usr/bin/fish", "/bin/fish", "/opt/homebrew/bin/fish", "/usr/local/bin/fish" }) {
+        if (access(p, X_OK) == 0) return p;
+    }
+    return nullptr;
+}
 #endif
 
 using Clock = std::chrono::steady_clock;
@@ -123,6 +130,9 @@ struct Layout {
     // last row map to that line's terminator, which is where a click there
     // leaves the cursor in every editor.
     std::vector<std::vector<int>> index_at;
+    // Cells of fish's indent: they click to the line's first character, but
+    // the cursor is never drawn on them.
+    std::vector<std::vector<bool>> indent;
 };
 
 Layout lay_out(Session& s, const Report& rep, const std::string& prompt);
@@ -148,6 +158,25 @@ std::string bash_rc() {
            "_sink_report() { ((_sink_n++)); printf '%s\\n%s\\n%s\\n\\x1fEND' \"$_sink_n\" "
            "\"$READLINE_POINT\" \"$READLINE_LINE\" > \"$SINK_REPORT\"; }\n"
            "bind -x '\"\\e[24~\": _sink_report'\n";
+}
+
+// fish's: the same prompt and report key, with nothing to its right and no
+// greeting. Its cursor counts characters, as bash's and zsh's do.
+std::string fish_rc() {
+    // No autosuggestions but in the scenario about them: one drawn mid-line
+    // (an environment variable for a loop's $i, case-corrected to $I...)
+    // keeps the screen from ever matching the buffer exactly.
+    return "set -g fish_greeting\n"
+           "set -g fish_autosuggestion_enabled 0\n"
+           "function fish_prompt; printf 'ps1> '; end\n"
+           "function fish_right_prompt; end\n"
+           "function fish_mode_prompt; end\n"
+           "set -g _sink_n 0\n"
+           "function _sink_report\n"
+           "  set -g _sink_n (math $_sink_n + 1)\n"
+           "  printf '%s\\n%s\\n%s\\n\\x1fEND' $_sink_n (commandline -C) (commandline | string collect -a) > $SINK_REPORT\n"
+           "end\n"
+           "bind f12 _sink_report\n";
 }
 
 #if defined(_WIN32)
@@ -265,6 +294,14 @@ public:
                 // of it is under test instead.
                 std::string(g_integration ? "" : "bindkey '^[[3~' delete-char\n") + extra_rc);
             argv = g_integration ? launch.argv : std::vector<std::string>{ "/bin/zsh", "-i" };
+        } else if (shell == "fish") {
+            // XDG_CONFIG_HOME and XDG_DATA_HOME are the scratch folder (set
+            // below), so this is the only config and history stays there.
+            ::mkdir((dir_ + "/fish").c_str(), 0700);
+            write_file(dir_ + "/fish/config.fish", fish_rc() + extra_rc);
+            argv = { fish_path() ? fish_path() : "fish", "-i" };
+            fish_ = true;
+            report_marker_ = true;
         } else {
             write_file(dir_ + (g_integration ? "/.bashrc" : "/bashrc"),
                 std::string(g_integration
@@ -297,6 +334,11 @@ public:
             } else {
                 setenv("ZDOTDIR", dir_.c_str(), 1);
             }
+            if (fish_ && !g_integration) {
+                for (const char* var : { "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME" }) {
+                    setenv(var, dir_.c_str(), 1);
+                }
+            }
             std::vector<char*> args;
             for (auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));
             args.push_back(nullptr);
@@ -326,6 +368,7 @@ public:
 
     TerminalGrid& grid() { return grid_; }
     bool is_bash() const { return bash_; }
+    bool is_fish() const { return fish_; }
     const std::string& home() const { return dir_; }
     std::string read_home_file(const std::string& name) {
         std::string text;
@@ -600,7 +643,15 @@ public:
                 }
                 pump(5);
             }
-            if (!caught_up) ++g_sync_timeouts;
+            if (!caught_up) {
+                ++g_sync_timeouts;
+                if (g_verbose) {
+                    std::printf("    screen lagged: report cursor %d of %zu, screen cursor r%d c%d\n", r.cursor,
+                                r.buffer.size(), grid_.get_cursor_row(), grid_.get_cursor_col());
+                    static bool dumped = false;
+                    if (!dumped) { dump("lagged"); dumped = true; }
+                }
+            }
         } else {
             settle(bash_ ? 80 : 15, 1000);
         }
@@ -744,6 +795,7 @@ private:
     pid_t pid_ = -1;
 #endif
     bool bash_ = false;
+    bool fish_ = false;
     bool report_marker_ = false;  // the report file ends with END
     int seq_ = 0;
     std::string dir_, report_path_;
@@ -774,6 +826,7 @@ Layout lay_out(Session& s, const Report& rep, const std::string& prompt) {
     L.start_col = static_cast<int>(utf8_decode(prompt).size());
 
     L.index_at.assign(rows, std::vector<int>(cols, -1));
+    L.indent.assign(rows, std::vector<bool>(cols, false));
     int r = L.start_row, c = L.start_col;
     int n = static_cast<int>(rep.buffer.size());
     for (int i = 0; i <= n; ++i) {
@@ -784,7 +837,21 @@ Layout lay_out(Session& s, const Report& rep, const std::string& prompt) {
             // The terminator owns the rest of its row.
             for (int k = c; k < cols; ++k) L.index_at[r][k] = i;
             L.end_row = r;
-            if (!at_end) { ++r; c = 0; }
+            if (!at_end) {
+                ++r;
+                c = 0;
+                // fish indents each line after the first, by the prompt's
+                // width and a step per block it's in; the indent is drawn,
+                // not part of the buffer (a pasted line's own leading blanks
+                // are dropped). A click there is on the line's first
+                // character.
+                if (s.is_fish() && r < rows && i + 1 < n && rep.buffer[i + 1] != U'\n') {
+                    while (c < cols && g.get_cell_at(c, r).codepoint == U' ') {
+                        L.indent[r][c] = true;
+                        L.index_at[r][c++] = i + 1;
+                    }
+                }
+            }
             continue;
         }
         int w = display_width(ch);
@@ -806,6 +873,21 @@ Layout lay_out(Session& s, const Report& rep, const std::string& prompt) {
         c += w;
         if (c == cols) { ++r; c = 0; }
     }
+    // fish: a row filled to the edge with an autosuggestion after the line
+    // takes the blank row under it as the line's end too, as it does a row
+    // the line fills itself (sink sends the click as past the end of it).
+    if (s.is_fish() && L.end_row + 1 < rows) {
+        const int last = L.end_row;
+        Cell edge = g.get_cell_at(cols - 1, last);
+        bool below_blank = true;
+        for (int k = 0; k < cols && below_blank; ++k) {
+            char32_t cp = g.get_cell_at(k, last + 1).codepoint;
+            below_blank = cp == 0 || cp == U' ';
+        }
+        if (edge.codepoint != 0 && edge.codepoint != U' ' && below_blank) {
+            for (int k = 0; k < cols; ++k) L.index_at[last + 1][k] = n;
+        }
+    }
     L.ok = true;
     return L;
 }
@@ -817,7 +899,7 @@ bool screen_shows(const Layout& L, const Report& rep, int cursor_row, int cursor
     if (!L.ok) return false;
     for (size_t r = 0; r < L.index_at.size(); ++r) {
         for (size_t c = 0; c < L.index_at[r].size(); ++c) {
-            if (L.index_at[r][c] == rep.cursor) {
+            if (L.index_at[r][c] == rep.cursor && !L.indent[r][c]) {
                 return static_cast<int>(r) == cursor_row && static_cast<int>(c) == cursor_col;
             }
         }
@@ -896,6 +978,7 @@ void delete_check(Session& s, const char* name, const std::string& prompt,
     Layout L = lay_out(s, base, prompt);
     if (!L.ok) {
         std::printf("  [%s] LAYOUT: %s\n", name, L.why.c_str());
+        if (g_verbose) s.dump("could not be laid out");
         ++g_totals.broken;
         return;
     }
@@ -1066,6 +1149,13 @@ std::vector<Named> integration_scenarios() {
     };
 }
 
+// A loop over `items` echoing `what`, pasted as three or four lines: zsh and
+// bash's for/do/done, or fish's for/end.
+std::string loop(const Session& s, const std::string& items, const std::string& what) {
+    return s.is_fish() ? "for i in " + items + "\n  echo " + what + "\nend"
+                       : "for i in " + items + "\ndo\n  echo " + what + "\ndone";
+}
+
 std::vector<Named> scenarios() {
     return {
         { "short line", [](Session& s) {
@@ -1083,7 +1173,7 @@ std::vector<Named> scenarios() {
             sweep(s, "wrapped, edited back to one row", kPrompt);
         }},
         { "pasted multi-line", [](Session& s) {
-            s.paste("for i in 1 2 3\ndo\n  echo $i\ndone");
+            s.paste(loop(s, "1 2 3", "$i"));
             sweep(s, "pasted multi-line", kPrompt);
         }},
         { "multi-line, edited back to one line", [](Session& s) {
@@ -1097,7 +1187,7 @@ std::vector<Named> scenarios() {
             sweep(s, "multi-line, edited back to one line", kPrompt);
         }},
         { "multi-line recalled from history", [](Session& s) {
-            s.paste("for i in 1 2\ndo\n  echo item $i\ndone");
+            s.paste(loop(s, "1 2", "item $i"));
             s.report();
             s.enter();
             s.settle(200, 2000);
@@ -1105,7 +1195,7 @@ std::vector<Named> scenarios() {
             sweep(s, "multi-line recalled from history", kPrompt);
         }},
         { "history multi-line, then single line", [](Session& s) {
-            s.paste("for i in 1 2\ndo\n  echo item $i\ndone");
+            s.paste(loop(s, "1 2", "item $i"));
             s.report();
             s.enter();
             s.settle(200, 2000);
@@ -1233,10 +1323,10 @@ std::vector<Named> scenarios() {
             sweep(s, "click, type, click again", kPrompt);
         }},
         { "edit inside a multi-line command", [](Session& s) {
-            s.paste("for i in 1 2 3\ndo\n  echo $i\ndone");
+            s.paste(loop(s, "1 2 3", "$i"));
             Report rep = s.report();
             Layout L = lay_out(s, rep, kPrompt);
-            s.click(L.start_row + 2, 10);
+            s.click(L.start_row + (s.is_fish() ? 1 : 2), 10);  // in the echo
             s.report();
             s.type(" and some more words to make this line wrap around");
             sweep(s, "edit inside a multi-line command", kPrompt);
@@ -1246,14 +1336,16 @@ std::vector<Named> scenarios() {
             s.enter();
             s.settle(150, 1500);
             s.type("second line of the same command");
-            sweep(s, "continuation prompt", s.is_bash() ? "> " : "dquote> ");
+            // fish has none: Enter in an open quote is a new line in the same
+            // command, under the one prompt.
+            sweep(s, "continuation prompt", s.is_fish() ? kPrompt : s.is_bash() ? "> " : "dquote> ");
         }},
         { "after a full-screen app quit with a key", [](Session& s) {
             // What less, man or htop do: switch to the alternate screen, take
             // keys, and leave on a single keypress -- no Enter to mark the end.
-            s.type(s.is_bash()
-                ? "printf '\\e[?1049h'; read -rsn1 k; printf '\\e[?1049l'"
-                : "printf '\\e[?1049h'; read -rsk1 k; printf '\\e[?1049l'");
+            s.type(s.is_fish() ? "printf '\\e[?1049h'; read -n 1 -s k; printf '\\e[?1049l'"
+                   : s.is_bash() ? "printf '\\e[?1049h'; read -rsn1 k; printf '\\e[?1049l'"
+                                 : "printf '\\e[?1049h'; read -rsk1 k; printf '\\e[?1049l'");
             s.enter();
             s.settle(200, 2000);
             s.key("q");
@@ -1274,12 +1366,29 @@ std::vector<Named> scenarios() {
         }},
         { "right prompt with a multi-line command", [](Session& s) {
             // Set per scenario so the other scenarios keep a bare prompt.
-            s.type(s.is_bash() ? "true" : "RPROMPT='[right]'");
+            s.type(s.is_fish() ? "function fish_right_prompt; echo '[right]'; end"
+                   : s.is_bash() ? "true" : "RPROMPT='[right]'");
             s.enter();
             s.settle(200, 2000);
-            s.paste("for i in 1 2 3\ndo\n  echo $i\ndone");
+            s.paste(loop(s, "1 2 3", "$i"));
             sweep(s, "right prompt with a multi-line command", kPrompt);
         }},
+        { "clicks don't accept a fish autosuggestion", [](Session& s) {
+            if (!s.is_fish()) return;
+            // A real one, from history: grey text after the line, which a
+            // step right from its end would accept. fish takes the click.
+            s.type("echo hello world and the rest of it");
+            s.enter();
+            s.settle(200, 2000);
+            s.type("echo hello");
+            s.settle(200, 2000);
+            if (s.row_text(s.grid().get_cursor_row()).find("the rest of it") == std::string::npos) {
+                std::printf("  [clicks don't accept a fish autosuggestion] no suggestion shown; test proves nothing\n");
+                ++g_totals.broken;
+                return;
+            }
+            sweep(s, "clicks don't accept a fish autosuggestion", kPrompt);
+        }, [](bool) -> std::string { return "set -g fish_autosuggestion_enabled 1\n"; }},
         { "delete selection, one row", [](Session& s) {
             s.type("echo alpha beta gamma");
             s.report();
@@ -1333,6 +1442,16 @@ int main(int argc, char** argv) {
 #else
     if (shell == "bash" && access(kBash4, X_OK) != 0) {
         std::printf("bash 4+ not found at %s; skipping\n", kBash4);
+        return 0;
+    }
+    if (shell == "fish" && !fish_path()) {
+        std::printf("fish not found; skipping\n");
+        return 0;
+    }
+    if (shell == "fish" && g_integration) {
+        // fish marks its own prompt and reports its directory; sink has no
+        // integration to add to it.
+        std::printf("fish has no sink integration to test; skipping\n");
         return 0;
     }
 #endif

@@ -1204,6 +1204,7 @@ void TerminalGrid::full_reset() {
 
     clear_selection();
     input_anchor_ = InputAnchor{};
+    shell_takes_clicks_ = false;
 }
 
 void TerminalGrid::clear_scrollback() {
@@ -1505,6 +1506,15 @@ void TerminalGrid::note_user_edit() {
 }
 
 void TerminalGrid::note_user_submit() {
+    // fish takes Enter in an unfinished command (an open block or quote) as
+    // a new line in it, drawn without a prompt of its own, and says when a
+    // command really runs (OSC 133;C). A shell that marks its line exactly
+    // and places its own cursor (fish) keeps its line until it says so.
+    if (shell_takes_clicks_ && input_anchor_.valid && input_anchor_.exact) return;
+    end_input_line();
+}
+
+void TerminalGrid::end_input_line() {
     // The line is finished. Whatever the shell draws next belongs to the
     // command, until output settles at the next prompt.
     input_anchor_.valid = false;
@@ -1527,7 +1537,7 @@ void TerminalGrid::mark_input_start() {
 }
 
 void TerminalGrid::mark_command_output() {
-    note_user_submit();
+    end_input_line();
 }
 
 const Cell* TerminalGrid::line_cells(int active_row, int& len) const {

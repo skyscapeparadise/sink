@@ -226,6 +226,20 @@ Done:
       `delete-char` if it's still unbound after the user's `.zshrc`. The
       bash runs, which looked only for Homebrew's bash and so skipped
       themselves, now use the system's bash 5 on Linux.
+- [x] **fish** (all platforms): fish 4.1 and up marks its own prompt
+      (OSC 133) and reports its folder (OSC 7), so it has no integration
+      script. It also asks, with `click_events=1` on its prompt mark, to be
+      sent clicks on its command line as mouse presses and place its own
+      cursor; sink does, since fish indents the lines of a block and the
+      screen can't tell that indent from text. fish (4.1 to at least 4.9)
+      takes the click's column as the index of a character in the row, so
+      sink sends the position counted in characters; a two-column character
+      left of a click would otherwise put it a character too far right. With
+      such a shell, Enter doesn't end the line (fish takes it as a new line
+      of an unfinished command); its OSC 133;C does. Deleting a selection
+      counts characters without fish's indent. The end-to-end tests run fish
+      (`--shell fish`, every scenario: blocks, history, wide characters,
+      resizes, a real autosuggestion), and its own syntax where it differs.
 
 Next, roughly in order:
 

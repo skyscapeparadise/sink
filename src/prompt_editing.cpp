@@ -82,7 +82,9 @@ bool find_region(const TerminalGrid& g, Region& R) {
     // was longer.
     int len = 0;
     const Cell* last = g.line_cells(end, len);
-    if (end + 1 < g.get_rows() && g.line_wrapped(end) && last && len > 0 &&
+    // fish doesn't force the wrap, so the flag isn't set; but it places its
+    // own cursor for a click (click_payload), so the row is given it anyway.
+    if (end + 1 < g.get_rows() && (g.line_wrapped(end) || g.shell_takes_clicks()) && last && len > 0 &&
         !cell_blank(last[len - 1])) {
         ++end;
     }
@@ -177,21 +179,37 @@ int chars_in(const TerminalGrid& g, int row, int from, int to, bool utf16 = fals
     return n;
 }
 
+// The first cell of `row` that holds a character of the line: the input
+// start on its first row, the left edge on a row the one above wraps onto.
+// fish (a shell that takes clicks, which is how it's known) indents each
+// further line of a command, by the prompt's width and a step per block;
+// that indent is drawn, not part of the line, so a new line starts at its
+// first character -- or where fish put the cursor on an empty one.
+int row_start(const TerminalGrid& g, const Region& R, int row) {
+    if (row == R.start_row) return R.start_col;
+    if (!g.shell_takes_clicks() || soft_wrapped(g, R, row - 1)) return 0;
+    int len = 0;
+    const Cell* cells = g.line_cells(row, len);
+    if (!cells) return 0;
+    for (int c = 0; c < len; ++c) {
+        if (!cell_blank(cells[c])) return c;
+    }
+    return row == R.cursor_row ? R.cursor_col : 0;
+}
+
 // Buffer index of the character at (row, col), counted from the input start.
 // A position past the end of a row's text is that row's line end.
 int index_at(const TerminalGrid& g, const Region& R, int row, int col, bool utf16) {
     int idx = 0;
     for (int r = R.start_row; r < row; ++r) {
-        int from = (r == R.start_row) ? R.start_col : 0;
-        idx += chars_in(g, r, from, row_extent(g, R, r), utf16);
+        idx += chars_in(g, r, row_start(g, R, r), row_extent(g, R, r), utf16);
         if (!soft_wrapped(g, R, r)) ++idx;  // the newline
     }
     int len = 0;
     const Cell* cells = g.line_cells(row, len);
     // The right half of a wide character means that character.
     if (cells && col > 0 && col < len && (cells[col].attrs & ATTR_WIDE_CONT)) --col;
-    int from = (row == R.start_row) ? R.start_col : 0;
-    idx += chars_in(g, row, from, std::min(col, row_extent(g, R, row)), utf16);
+    idx += chars_in(g, row, row_start(g, R, row), std::min(col, row_extent(g, R, row)), utf16);
     return idx;
 }
 
@@ -251,6 +269,37 @@ std::string click_payload(const TerminalGrid& grid, int row, int col, bool utf16
     row -= grid.get_scroll_offset();
     col = std::clamp(col, 0, R.cols - 1);
     if (!in_line(R, row, col)) return {};
+
+    // A shell that places its own cursor (fish 4) gets the click itself, as
+    // a mouse press in SGR form: it knows its own layout -- fish indents the
+    // lines of a block, which the screen can't tell from text -- and where
+    // its line ends, autosuggestion aside. fish (4.1 to at least 4.9) takes
+    // the column as the index of a character in the row, so a two-column
+    // character left of the click (CJK, emoji, in the line or the prompt)
+    // would put it one character further right; the column sent is the
+    // click's position counted in characters instead, which is the same on
+    // a row without them. tests/prompt_editing_e2e.cpp --shell fish sweeps
+    // wide characters, so a fish that counts columns will show there.
+    if (grid.shell_takes_clicks()) {
+        // The blank row under a full one (find_region) is the end of the row
+        // above: past its last cell, which fish takes as the end of the line
+        // -- or of the typed part, when the row is full of a suggestion.
+        if (row > R.start_row && row == R.end_row && row_blank(grid, row)) {
+            --row;
+            col = R.cols;
+        }
+        int len = 0;
+        const Cell* cells = grid.line_cells(row, len);
+        int x = col;
+        if (cells && col <= len) {
+            if (col > 0 && col < len && (cells[col].attrs & ATTR_WIDE_CONT)) --col;  // a wide one's right half
+            x = 0;
+            for (int c = 0; c < col; ++c) {
+                if (!(cells[c].attrs & ATTR_WIDE_CONT)) ++x;
+            }
+        }
+        return "\x1b[<0;" + std::to_string(x + 1) + ";" + std::to_string(row + 1) + "M";
+    }
 
     int target = index_at(grid, R, row, col);
     int cursor = index_at(grid, R, R.cursor_row, R.cursor_col);
@@ -319,7 +368,7 @@ std::string current_line_text(const TerminalGrid& grid) {
         int len = 0;
         const Cell* cells = grid.line_cells(r, len);
         if (!cells) continue;
-        int from = (r == R.start_row) ? R.start_col : 0;
+        int from = row_start(grid, R, r);
         int to = row_extent(grid, R, r);
         for (int c = from; c < to; ++c) {
             if (cells[c].attrs & ATTR_WIDE_CONT) continue;

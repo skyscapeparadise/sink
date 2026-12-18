@@ -30,10 +30,10 @@ sink is still in beta, so you might hit a rough edge here and there. if you do, 
 **edit commands like a word processor**
 - click anywhere in a command to put the cursor there, even in multi-line and wrapped commands
 - select text and delete or cut it right out of the command line
-- clicking on a zsh autosuggestion won't accidentally accept it
+- clicking on a zsh or fish autosuggestion won't accidentally accept it
 
 **shell integration, built in**
-- works with zsh and bash out of the box, no setup (and on windows with powershell, cmd, git bash and wsl too)
+- works with zsh and bash out of the box, no setup (and on windows with powershell, cmd, git bash and wsl too). fish 4.1 and up does its part on its own, so it needs nothing from sink
 - ⌘↑ and ⌘↓ jump between prompts, and new tabs and splits open in whatever folder you're in
 - your dotfiles load exactly like they normally do (and if you'd rather it stayed out of your shell, see [config](#config))
 

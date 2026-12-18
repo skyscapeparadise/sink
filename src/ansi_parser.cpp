@@ -1287,10 +1287,25 @@ void ANSIParser::dispatch_osc(TerminalGrid& grid) {
             //       needs the line to begin, so it replaces the inference.
             // 'C' = command output start: the line has been submitted.
             // 'D' (command end) is accepted but unused.
+            // Options follow as ;key=value. A's click_events=1 (kitty's, sent
+            // by fish 4) says the shell takes clicks on its line as mouse
+            // events and places its own cursor.
             if (!pt.empty()) {
-                if (pt[0] == 'A') grid.mark_prompt_row();
-                else if (pt[0] == 'B') grid.mark_input_start();
-                else if (pt[0] == 'C') grid.mark_command_output();
+                if (pt[0] == 'A') {
+                    grid.mark_prompt_row();
+                    bool clicks = false;
+                    for (size_t at = pt.find(';'); at != std::string::npos; at = pt.find(';', at + 1)) {
+                        if (pt.compare(at + 1, std::string::npos, "click_events=1") == 0 ||
+                            pt.compare(at + 1, 15, "click_events=1;") == 0) {
+                            clicks = true;
+                        }
+                    }
+                    grid.set_shell_takes_clicks(clicks);
+                } else if (pt[0] == 'B') {
+                    grid.mark_input_start();
+                } else if (pt[0] == 'C') {
+                    grid.mark_command_output();
+                }
             }
             break;
         case 6973: {
