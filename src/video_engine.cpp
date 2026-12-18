@@ -1,6 +1,7 @@
 #include "video_engine.hpp"
 #include <iostream>
 #include <chrono>
+#include <cstring>
 
 extern "C" {
 #include <libavutil/imgutils.h>
@@ -244,6 +245,12 @@ bool VideoEngine::open_video(SDL_Renderer* renderer, const std::string& filepath
     const AVPixFmtDescriptor* pix_desc = av_pix_fmt_desc_get(src_pix);
     use_p010_ = (pix_desc != nullptr && pix_desc->comp[0].depth > 8);
     use_nv12_ = gpu_frames_ && !use_p010_;
+#if defined(__linux__)
+    // VAAPI hands 8-bit frames back as NV12, which the texture can take as
+    // they are; converting each to IYUV on the CPU was most of what playing
+    // the video cost. (Software decoding, if it comes to that, converts.)
+    if (codec_ctx_->hw_device_ctx && !use_p010_) use_nv12_ = true;
+#endif
 
     // Create SDL streaming texture using SDL Properties API to support color management
     SDL_PropertiesID props = SDL_CreateProperties();
@@ -311,6 +318,8 @@ void VideoEngine::close_video() {
     stop();
 #if defined(_WIN32)
     d3d12_.cleanup();  // copies in flight finish before the texture goes
+#elif defined(__linux__)
+    release_upload_buffer();
 #endif
     first_frame_rendered_ = false;
     hlg_.cleanup();
@@ -426,7 +435,11 @@ void VideoEngine::update_frame(SDL_Renderer* renderer, float dt) {
     if (frame_to_upload) {
         // Upload planes directly to the texture (GPU handles YUV -> RGB).
         // P010 and NV12 are semi-planar: Y plus a single interleaved UV plane.
-        if (use_p010_ || use_nv12_) {
+        if ((use_p010_ || use_nv12_)
+#if defined(__linux__)
+            && !upload_planes(renderer, frame_to_upload)
+#endif
+        ) {
             SDL_UpdateNVTexture(
                 texture_,
                 nullptr,
@@ -446,6 +459,82 @@ void VideoEngine::update_frame(SDL_Renderer* renderer, float dt) {
         first_frame_rendered_ = true;
     }
 }
+
+#if defined(__linux__)
+void VideoEngine::release_upload_buffer() {
+    if (upload_buf_ && upload_gpu_) SDL_ReleaseGPUTransferBuffer(upload_gpu_, upload_buf_);
+    upload_buf_ = nullptr;
+    upload_gpu_ = nullptr;
+    upload_size_ = 0;
+}
+
+bool VideoEngine::upload_planes(SDL_Renderer* renderer, const AVFrame* frame) {
+    SDL_GPUDevice* gpu = SDL_GetGPURendererDevice(renderer);
+    const SDL_PropertiesID props = SDL_GetTextureProperties(texture_);
+    auto* y_tex = static_cast<SDL_GPUTexture*>(SDL_GetPointerProperty(props, SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, nullptr));
+    auto* uv_tex = static_cast<SDL_GPUTexture*>(SDL_GetPointerProperty(props, SDL_PROP_TEXTURE_GPU_TEXTURE_UV_POINTER, nullptr));
+    if (!gpu || !y_tex || !uv_tex) return false;
+
+    // The planes as the textures have them: Y at full size, then U and V
+    // interleaved at half size, one byte a sample (two for P010). The UV
+    // plane starts on a 16-byte boundary, which Vulkan's copies want.
+    const Uint32 bpp = use_p010_ ? 2 : 1;
+    const Uint32 w = static_cast<Uint32>(width_), h = static_cast<Uint32>(height_);
+    const Uint32 cw = (w + 1) / 2, ch = (h + 1) / 2;
+    const Uint32 y_row = w * bpp, uv_row = cw * 2 * bpp;
+    const Uint32 uv_offset = (y_row * h + 15) & ~15u;
+    const Uint32 size = uv_offset + uv_row * ch;
+
+    if (!upload_buf_ || upload_gpu_ != gpu || upload_size_ != size) {
+        release_upload_buffer();
+        SDL_GPUTransferBufferCreateInfo info{};
+        info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        info.size = size;
+        upload_buf_ = SDL_CreateGPUTransferBuffer(gpu, &info);
+        if (!upload_buf_) return false;
+        upload_gpu_ = gpu;
+        upload_size_ = size;
+    }
+
+    // Cycled: if the GPU still has the last frame's copy to do, SDL hands
+    // over another buffer rather than waiting.
+    auto* out = static_cast<uint8_t*>(SDL_MapGPUTransferBuffer(gpu, upload_buf_, true));
+    if (!out) return false;
+    for (Uint32 row = 0; row < h; ++row) {
+        std::memcpy(out + row * y_row, frame->data[0] + static_cast<size_t>(row) * frame->linesize[0], y_row);
+    }
+    for (Uint32 row = 0; row < ch; ++row) {
+        std::memcpy(out + uv_offset + row * uv_row, frame->data[1] + static_cast<size_t>(row) * frame->linesize[1], uv_row);
+    }
+    SDL_UnmapGPUTransferBuffer(gpu, upload_buf_);
+
+    // Its own command buffer, submitted now: before the renderer's, which
+    // goes at SDL_RenderPresent and draws from these textures.
+    SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(gpu);
+    if (!cmd) return false;
+    SDL_GPUCopyPass* pass = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureTransferInfo src{};
+    SDL_GPUTextureRegion dst{};
+    src.transfer_buffer = upload_buf_;
+    src.offset = 0;
+    src.pixels_per_row = w;
+    src.rows_per_layer = h;
+    dst.texture = y_tex;
+    dst.w = w;
+    dst.h = h;
+    dst.d = 1;
+    SDL_UploadToGPUTexture(pass, &src, &dst, false);
+    src.offset = uv_offset;
+    src.pixels_per_row = cw;
+    src.rows_per_layer = ch;
+    dst.texture = uv_tex;
+    dst.w = cw;
+    dst.h = ch;
+    SDL_UploadToGPUTexture(pass, &src, &dst, false);
+    SDL_EndGPUCopyPass(pass);
+    return SDL_SubmitGPUCommandBuffer(cmd);
+}
+#endif
 
 void VideoEngine::clear_queue() {
     std::lock_guard<std::mutex> lock(queue_mutex_);

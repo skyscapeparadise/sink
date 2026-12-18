@@ -108,4 +108,18 @@ private:
 
     void decode_loop();
     void clear_queue();
+
+#if defined(__linux__)
+    // NV12 and P010 frames are uploaded through a transfer buffer kept for
+    // the video's life, into the GPU textures behind texture_, rather than
+    // SDL_UpdateNVTexture, which makes and frees a buffer the size of the
+    // frame every time: 3.7 ms of the main thread for each 1080p frame,
+    // against well under one this way. False when it can't (not SDL's GPU
+    // renderer), and the frame goes the usual way.
+    bool upload_planes(SDL_Renderer* renderer, const AVFrame* frame);
+    void release_upload_buffer();
+    SDL_GPUDevice* upload_gpu_ = nullptr;
+    SDL_GPUTransferBuffer* upload_buf_ = nullptr;
+    Uint32 upload_size_ = 0;
+#endif
 };

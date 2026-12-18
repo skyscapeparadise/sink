@@ -90,6 +90,19 @@ Done:
 - [x] **Video on VAAPI:** `video_engine.cpp` asks for VAAPI on Linux, for
       the same four codecs as Windows (no ProRes in hardware). The pool video
       decodes on the GPU.
+- [x] **Video upload:** 8-bit frames come back from VAAPI as NV12 and go to
+      an NV12 texture as they are, rather than through swscale to IYUV; and
+      NV12 and P010 frames are uploaded through a transfer buffer kept for
+      the video's life, with sink's own copy pass into the GPU textures
+      behind the SDL texture (`upload_planes`). `SDL_UpdateNVTexture` makes
+      and frees a frame-sized buffer every time (SDL's own source has a TODO
+      for it), which cost 3.7 ms of the main thread per 1080p frame. With
+      the pool video on an RTX 3080 at 4K/60, sink went from 37% of a core
+      to 14% (main thread 23.5% to 7.8%; a plain color background is 5.5%,
+      the decode thread 6%). Checked by reading a frame back: the pool, in
+      its colors. Keeping frames on the GPU from end to end (VAAPI's DMA-BUF
+      into Vulkan) would save the decode thread's copy too, but SDL's GPU
+      API can't import external memory, so it isn't worth it now.
 - [x] **First light** on KDE Plasma (Wayland): the shell at the prompt over
       the pool video, and `sinkdemo`, as on macOS. The desktop's own title
       bar, for now. X11 not tried yet.
@@ -172,23 +185,21 @@ Next, roughly in order:
    for a tab to draw), keeping the frame, hit-testing and swapchain. Needs a
    Windows build and test. Then New Tab with Shell from `/etc/shells` on
    Linux.
-6. **Video:** VAAPI decoding through the CPU first; then keep frames on the
-   GPU (Vulkan interop, like `video_d3d12.cpp`) if it's worth it.
-7. **Scaling:** Wayland fractional scaling and X11 `Xft.dpi`, with points kept
+6. **Scaling:** Wayland fractional scaling and X11 `Xft.dpi`, with points kept
     the same as on macOS.
-8. **Transparency:** clear glass through the Vulkan swapchain's alpha;
+7. **Transparency:** clear glass through the Vulkan swapchain's alpha;
     frosted glass on KDE through `org_kde_kwin_blur`. Other compositors get
     clear glass.
-9. **HDR:** through SDL on Wayland compositors that support
+8. **HDR:** through SDL on Wayland compositors that support
     `wp_color_management_v1` (KDE 6.x, recent GNOME).
-10. **Printing:** text through CUPS, or a PDF to `xdg-open`.
-11. **Packaging:** the AppImage (with AppImageUpdate/zsync for updates, in
+9. **Printing:** text through CUPS, or a PDF to `xdg-open`.
+10. **Packaging:** the AppImage (with AppImageUpdate/zsync for updates, in
     place of Sparkle) and the `rainsink` PKGBUILD for the AUR. Sparkle and
     WinSparkle don't apply; AUR users update through their package manager.
     Both ship the license texts `releases/package.sh` copies, plus lcms2's
     (MIT, `vendor/lcms2/LICENSE`), which only Linux bundles; the README's
     list of bundled libraries wants lcms2 then too.
-12. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
+11. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
 
 ## Open problems
 
