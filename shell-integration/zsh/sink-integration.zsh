@@ -12,7 +12,9 @@
 #                  end can't step into text that isn't part of it -- an
 #                  autosuggestion, which a step to the right would accept
 #
-# Nothing here changes how the shell behaves. To turn it off, put
+# Nothing here changes how the shell behaves, but for one key: Delete, if
+# nothing has bound it, deletes the character under the cursor (below). To
+# turn it off, put
 #   shell_integration = false
 # at the top of ~/.config/sink/sink.toml.
 
@@ -35,6 +37,13 @@ _sink_first_prompt() {
         builtin autoload -Uz add-zle-hook-widget
         add-zle-hook-widget line-init _sink_line_init
         add-zle-hook-widget line-pre-redraw _sink_line_pre_redraw
+    fi
+    # Deleting a selection with the mouse sends Delete (ESC [3~) for each
+    # character. macOS's /etc/zshrc binds it, as do zsh's frameworks; a bare
+    # zsh on Linux doesn't, and types a ~ for it instead. Bound here only if
+    # it's still unbound after your .zshrc, so a binding of yours stands.
+    if [[ $(builtin bindkey -M main '^[[3~' 2>/dev/null) == *' undefined-key' ]]; then
+        builtin bindkey -M main '^[[3~' delete-char
     fi
     _sink_precmd
     return ret

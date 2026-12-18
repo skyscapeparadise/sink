@@ -66,6 +66,16 @@ bool g_verbose = false;
 // dotfiles. Never the real home folder.
 bool g_integration = false;
 
+#if !defined(_WIN32)
+// A bash new enough to report its cursor (4+): Homebrew's on macOS, whose own
+// is 3.2; the system's on Linux.
+#if defined(__APPLE__)
+const char* const kBash4 = "/opt/homebrew/bin/bash";
+#else
+const char* const kBash4 = "/bin/bash";
+#endif
+#endif
+
 using Clock = std::chrono::steady_clock;
 
 std::u32string utf8_decode(const std::string& s) {
@@ -216,7 +226,7 @@ public:
             ::mkdir(config.c_str(), 0700);
             std::string installed = shell_integration::install(config);
             const char* path = shell == "zsh" ? "/bin/zsh"
-                             : shell == "bash32" ? "/bin/bash" : "/opt/homebrew/bin/bash";
+                             : shell == "bash32" ? "/bin/bash" : kBash4;
             launch = shell_integration::plan(path, installed);
             if (installed.empty()) std::printf("  shell integration failed to install\n");
         }
@@ -249,7 +259,11 @@ public:
                 "  zf_mv -f $SINK_REPORT.tmp $SINK_REPORT\n"
                 "}\n"
                 "zle -N _sink_report\n"
-                "bindkey '^[[24~' _sink_report\n" + extra_rc);
+                "bindkey '^[[24~' _sink_report\n" +
+                // Delete, as macOS's /etc/zshrc binds it and a bare zsh on
+                // Linux doesn't. With the integration, sink's own binding
+                // of it is under test instead.
+                std::string(g_integration ? "" : "bindkey '^[[3~' delete-char\n") + extra_rc);
             argv = g_integration ? launch.argv : std::vector<std::string>{ "/bin/zsh", "-i" };
         } else {
             write_file(dir_ + (g_integration ? "/.bashrc" : "/bashrc"),
@@ -259,7 +273,7 @@ public:
                     : "") +
                 bash_rc() + extra_rc);
             argv = g_integration ? launch.argv
-                 : std::vector<std::string>{ "/opt/homebrew/bin/bash", "--noprofile", "--rcfile", dir_ + "/bashrc", "-i" };
+                 : std::vector<std::string>{ kBash4, "--noprofile", "--rcfile", dir_ + "/bashrc", "-i" };
             bash_ = true;
             report_marker_ = true;
         }
@@ -1317,8 +1331,8 @@ int main(int argc, char** argv) {
         return 0;
     }
 #else
-    if (shell == "bash" && access("/opt/homebrew/bin/bash", X_OK) != 0) {
-        std::printf("bash 4+ not found at /opt/homebrew/bin/bash; skipping\n");
+    if (shell == "bash" && access(kBash4, X_OK) != 0) {
+        std::printf("bash 4+ not found at %s; skipping\n", kBash4);
         return 0;
     }
 #endif

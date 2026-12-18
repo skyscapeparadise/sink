@@ -218,7 +218,14 @@ Done:
       a private session bus, printing and cancelled. The real dialog wants a
       look by hand. It has no parent window (the portal needs xdg-foreign
       for that on Wayland), so it opens on its own rather than over sink.
-- [x] Unit tests: all pass.
+- [x] Tests: all 13 pass, the end-to-end ones included. Mouse editing
+      against real shells (zsh and bash, with and without sink's
+      integration) found one thing: deleting a selection sends Delete, which
+      a bare zsh on Linux leaves unbound and types as `~` (macOS's
+      `/etc/zshrc` binds it). sink's zsh integration now binds it to
+      `delete-char` if it's still unbound after the user's `.zshrc`. The
+      bash runs, which looked only for Homebrew's bash and so skipped
+      themselves, now use the system's bash 5 on Linux.
 
 Next, roughly in order:
 
