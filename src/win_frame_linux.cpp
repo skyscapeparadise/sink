@@ -15,6 +15,7 @@
 
 #include "win_frame.hpp"
 #include "sdl_pixels.hpp"
+#include "blur_linux.hpp"
 
 #if defined(__linux__)
 
@@ -203,10 +204,14 @@ void set_badge(bool) {}
 
 void presented(SDL_Window*) {}
 
-// ---- see-through windows: to come (docs/linux-port.md, "Transparency") -----------
+// ---- see-through windows ----------------------------------------------------
+// The window is made transparent (main.cpp) and SDL's swapchain keeps its
+// alpha, so there's no swapchain of sink's own to bind. The frosted glass's
+// blur is the desktop's (blur_linux.cpp); the window lets go of it before it
+// goes, as Windows' unbinds its swapchain.
 void bind_swapchain(SDL_Window*) {}
-void unbind_swapchain(SDL_Window*) {}
-void set_blur(SDL_Window*, bool) {}
+void unbind_swapchain(SDL_Window* window) { linux_blur::forget(window); }
+void set_blur(SDL_Window* window, bool on) { linux_blur::set(window, on); }
 
 } // namespace win_frame
 

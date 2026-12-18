@@ -1,0 +1,32 @@
+sink's change to SDL 3.4.18 (zlib license: this is an altered version).
+
+Transparent windows for the GPU API on Vulkan, for sink's clear and frosted
+glass backgrounds on Linux. SDL_gpu_vulkan.c already gives a window made
+SDL_WINDOW_TRANSPARENT a swapchain with premultiplied (or post-multiplied)
+composite alpha when the surface offers one, as Wayland and X11 compositors
+do; only SDL_ClaimWindowForGPUDevice refused such a window. Follows
+sdl3-d3d12-transparent-window.patch, which let Direct3D 12 through the same
+check, and applies after it.
+
+Applied by vendor/build_sdl3.sh and vendor/build_windows_deps.sh. On macOS
+it changes nothing. On Windows it matters only if SDL falls back to Vulkan,
+where the window then gets an opaque swapchain unless the driver offers
+alpha, rather than no renderer.
+
+--- a/src/gpu/SDL_gpu.c
++++ b/src/gpu/SDL_gpu.c
+@@ -3239,8 +3239,12 @@
+     }
+ 
+     /* sink: Direct3D 12 gives a transparent window a swapchain for
+-     * DirectComposition, with premultiplied alpha (SDL_gpu_d3d12.c). */
+-    if ((window->flags & SDL_WINDOW_TRANSPARENT) != 0 && SDL_strcmp(device->backend, "direct3d12") != 0) {
++     * DirectComposition, with premultiplied alpha (SDL_gpu_d3d12.c). Vulkan
++     * already gives one premultiplied (or post-multiplied) composite alpha
++     * where the surface offers it (SDL_gpu_vulkan.c), as Wayland and X11
++     * compositors do. */
++    if ((window->flags & SDL_WINDOW_TRANSPARENT) != 0 && SDL_strcmp(device->backend, "direct3d12") != 0 &&
++        SDL_strcmp(device->backend, "vulkan") != 0) {
+         return SDL_SetError("The GPU API doesn't support transparent windows");
+     }
+ 

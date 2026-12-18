@@ -5,10 +5,13 @@
 // bindings); links open through SDL_OpenURL (xdg-open, exec'd directly, never
 // through a shell); full screen and zoom go through SDL; resources are found
 // beside the binary in a build, or in share/sink in an install or the
-// AppImage. Tabs, the title bar, the backdrops and printing are no-ops until
-// the steps in docs/linux-port.md that bring them.
+// AppImage. Frosted glass asks the desktop for a blur (blur_linux.cpp). The
+// menus, the Dock badge and printing are no-ops until the steps in
+// docs/linux-port.md that bring them; tabs and the title bar are main.cpp's
+// and title_bar.cpp's.
 
 #include "macos_menu.h"
+#include "win_frame.hpp"
 
 #include <unistd.h>
 
@@ -79,9 +82,14 @@ void zoom_macos_window(SDL_Window* sdl_win) {
     else SDL_MaximizeWindow(sdl_win);
 }
 
-// Clear and frosted glass to come (docs/linux-port.md, "Transparency").
+// The title bar's vibrancy is macOS's. Clear glass needs nothing here (the
+// window is transparent and the frame is cleared to the tint); frosted glass
+// asks the desktop to blur behind the window, as Windows does, and with no
+// roughness is clear glass.
 void enable_macos_window_vibrancy(SDL_Window*, bool) {}
-void set_macos_window_backdrop(SDL_Window*, int, float) {}
+void set_macos_window_backdrop(SDL_Window* window, int backdrop, float roughness) {
+    win_frame::set_blur(window, backdrop == 1 && roughness > 0.0f);
+}
 
 // Linux has no standard dock badge.
 void set_dock_badge(const char*) {}

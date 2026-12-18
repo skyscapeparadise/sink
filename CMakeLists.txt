@@ -396,7 +396,7 @@ elseif(WIN32)
     list(APPEND SOURCES ${CMAKE_BINARY_DIR}/generated/sink.rc windows/sink.manifest)
 else()
     # The same interface again, for Linux (docs/linux-port.md).
-    list(APPEND SOURCES src/platform_linux.cpp src/win_frame_linux.cpp src/title_bar.cpp)
+    list(APPEND SOURCES src/platform_linux.cpp src/win_frame_linux.cpp src/blur_linux.cpp src/title_bar.cpp)
 endif()
 
 if(SINK_HAVE_FFMPEG)

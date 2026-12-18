@@ -52,6 +52,7 @@
 #include "win_frame.hpp"
 #include "title_bar.hpp"
 static void render_title_bar(AppState* state, TerminalWindow* tw);
+static bool tab_is_shown(const TerminalWindow* tw);
 static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float y);
 static bool route_menu_event(AppState* state, TerminalWindow* tw, SDL_Event* event, SDL_WindowID win_id);
 static std::vector<title_bar::MenuItem> menu_items(AppState* state);
@@ -650,7 +651,11 @@ static void apply_background(AppState* state, TerminalWindow* tw, const config::
         }
     }
 
-    set_macos_window_backdrop(tw->window, tw->backdrop == Backdrop::Frosted ? 1 : 0, tw->glass_roughness);
+    // The window's, so only from the tab it shows: a tab behind another
+    // gets it when it's shown (show_tab).
+    if (tab_is_shown(tw)) {
+        set_macos_window_backdrop(tw->window, tw->backdrop == Backdrop::Frosted ? 1 : 0, tw->glass_roughness);
+    }
 }
 
 // For the File menu's "New Window/Tab with Preset" submenus (macos_menu.mm).
@@ -1069,6 +1074,11 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
         // alpha (sink's SDL patch; win_frame::bind_swapchain shows it). The
         // opaque backgrounds cover every pixel, so they look as before.
         const SDL_WindowFlags platform_flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_TRANSPARENT;
+#elif defined(__linux__)
+        // Transparent for the glass backgrounds, as on Windows: SDL gives it
+        // a swapchain with premultiplied alpha (and on X11 a 32-bit visual),
+        // and the opaque backgrounds still cover every pixel.
+        const SDL_WindowFlags platform_flags = SDL_WINDOW_TRANSPARENT;
 #else
         const SDL_WindowFlags platform_flags = 0;
 #endif
@@ -4565,7 +4575,9 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             state->glass_roughness = rough;
             for (auto* tw : state->windows) {
                 tw->glass_roughness = rough;
-                set_macos_window_backdrop(tw->window, tw->backdrop == Backdrop::Frosted ? 1 : 0, rough);
+                if (tab_is_shown(tw)) {
+                    set_macos_window_backdrop(tw->window, tw->backdrop == Backdrop::Frosted ? 1 : 0, rough);
+                }
             }
             save_config(state);
         }

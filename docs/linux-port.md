@@ -187,6 +187,21 @@ Done:
       is 1250x600 pixels on Wayland and X11 alike, and a frame read back is
       the same on both. Moving between displays of different scales is the
       per-frame check macOS and Windows already have.
+- [x] **Transparency:** windows are made `SDL_WINDOW_TRANSPARENT`, as on
+      Windows; SDL's Vulkan swapchain then takes premultiplied alpha, and
+      the frame is cleared to the glass's tint. SDL's GPU API refused
+      transparent windows on anything but Direct3D 12 (sink's patch), so
+      `sdl3-vulkan-transparent-window.patch` lets Vulkan through the same
+      check. Frosted glass asks the desktop for a blur (`blur_linux.cpp`):
+      `ext_background_effect_manager_v1` on Wayland, which KWin offers now
+      (it no longer offers its own `org_kde_kwin_blur_manager`, still used
+      where it's the one there), and `_KDE_NET_WM_BLUR_BEHIND_REGION` on
+      X11. libwayland-client and libX11 are opened with `dlopen`, as SDL
+      does. Elsewhere (GNOME) frosted glass is clear glass. The blur's
+      strength is the compositor's. Only the tab a window shows sets its
+      backdrop, so a hidden tab's Settings change doesn't take over the
+      window. Checked with `WAYLAND_DEBUG`: the blur requested and released,
+      ARGB buffers, no protocol errors; X11's property set.
 - [x] Unit tests: all pass.
 
 Next, roughly in order:
@@ -197,23 +212,17 @@ Next, roughly in order:
    for a tab to draw), keeping the frame, hit-testing and swapchain. Needs a
    Windows build and test. Then New Tab with Shell from `/etc/shells` on
    Linux.
-6. **Transparency:** clear glass through the Vulkan swapchain's alpha;
-    frosted glass on KDE through `org_kde_kwin_blur`. Other compositors get
-    clear glass.
-7. **HDR:** through SDL on Wayland compositors that support
+6. **HDR:** through SDL on Wayland compositors that support
     `wp_color_management_v1` (KDE 6.x, recent GNOME).
-8. **Printing:** text through CUPS, or a PDF to `xdg-open`.
-9. **Packaging:** the AppImage (with AppImageUpdate/zsync for updates, in
+7. **Printing:** text through CUPS, or a PDF to `xdg-open`.
+8. **Packaging:** the AppImage (with AppImageUpdate/zsync for updates, in
     place of Sparkle) and the `rainsink` PKGBUILD for the AUR. Sparkle and
     WinSparkle don't apply; AUR users update through their package manager.
     Both ship the license texts `releases/package.sh` copies, plus lcms2's
     (MIT, `vendor/lcms2/LICENSE`), which only Linux bundles; the README's
     list of bundled libraries wants lcms2 then too.
-10. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
+9. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
 
 ## Open problems
 
-- **Backdrops with shared windows.** The clear and frosted glass are per
-  window, but presets are per tab, so a window should take its shown tab's
-  backdrop: `show_tab` sets it, but the Settings loops that set it on every
-  tab would let a hidden one win. No-ops on Linux until transparency.
+None known.
