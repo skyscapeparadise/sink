@@ -5,12 +5,13 @@
 
 namespace keybindings {
 
-// Each action's default keys on macOS, then on Windows. Windows' follow
-// Windows Terminal: Ctrl+Shift for the terminal's own commands, since Ctrl
-// alone belongs to the shell (Ctrl+C, Ctrl+W, Ctrl+D...); Ctrl for the text
-// size and Settings, which shells don't use; Alt+arrows for panes;
-// Ctrl+Alt+number and Ctrl+Tab for tabs.
-#if defined(_WIN32)
+// Each action's default keys on macOS, then on Windows and Linux. Those
+// follow Windows Terminal: Ctrl+Shift for the terminal's own commands, since
+// Ctrl alone belongs to the shell (Ctrl+C, Ctrl+W, Ctrl+D...); Ctrl for the
+// text size and Settings, which shells don't use; Alt+arrows for panes;
+// Ctrl+Alt+number and Ctrl+Tab for tabs. Konsole and GNOME Terminal use the
+// same Ctrl+Shift keys, and none of them is one of KDE's or GNOME's own.
+#if defined(_WIN32) || defined(__linux__)
 #define KEYS(mac, win) win
 #else
 #define KEYS(mac, win) mac
@@ -191,7 +192,8 @@ std::optional<Chord> parse_chord(const std::string& text) {
     for (size_t i = 0; i < parts.size(); ++i) {
         const std::string p = lower(parts[i]);
         const bool last = i + 1 == parts.size();
-        if (p == "cmd" || p == "command") c.cmd = true;
+        // The Super (or Windows) key is cmd's place on Linux and Windows.
+        if (p == "cmd" || p == "command" || p == "super" || p == "win") c.cmd = true;
         else if (p == "shift") c.shift = true;
         else if (p == "opt" || p == "option" || p == "alt") c.opt = true;
         else if (p == "ctrl" || p == "control") c.ctrl = true;
@@ -216,7 +218,11 @@ std::string label(const Chord& c) {
     if (c.ctrl) s += "Ctrl+";
     if (c.opt) s += "Alt+";
     if (c.shift) s += "Shift+";
+#if defined(__linux__)
+    if (c.cmd) s += "Super+";
+#else
     if (c.cmd) s += "Win+";
+#endif
     static const std::pair<const char*, const char*> kNames[] = {
         { "return", "Enter" }, { "delete", "Backspace" }, { "forward_delete", "Del" },
         { "escape", "Esc" }, { "page_up", "PgUp" }, { "page_down", "PgDn" },
@@ -236,6 +242,13 @@ bool is_reserved(const Chord& c) {
     if (c.cmd) return true;
     if (c.opt && !c.ctrl && (c.key == "f4" || c.key == "tab" || c.key == "escape" || c.key == "space")) return true;
     if (c.ctrl && !c.opt && c.key == "escape") return true;  // Start; with shift, Task Manager
+    if (c.ctrl && c.opt && c.key == "forward_delete") return true;
+    return false;
+#elif defined(__linux__)
+    // What the desktop takes before any window sees it, on KDE and GNOME
+    // alike: Alt+Tab, Alt+F4 and Ctrl+Alt+Delete. Super shortcuts vary with
+    // the desktop and its settings, so they're left to the user.
+    if (c.opt && !c.ctrl && !c.cmd && (c.key == "f4" || c.key == "tab")) return true;
     if (c.ctrl && c.opt && c.key == "forward_delete") return true;
     return false;
 #else
@@ -269,6 +282,8 @@ std::vector<Binding> resolve(const std::vector<UserEntry>& user, std::vector<Pro
         if (is_reserved(*c)) {
 #if defined(_WIN32)
             report(e.line, "keybindings: " + to_string(*c) + " belongs to Windows and can't be changed; skipping it");
+#elif defined(__linux__)
+            report(e.line, "keybindings: " + to_string(*c) + " belongs to the desktop and can't be changed; skipping it");
 #else
             report(e.line, "keybindings: " + to_string(*c) + " belongs to macOS and can't be changed; skipping it");
 #endif

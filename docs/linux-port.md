@@ -139,6 +139,19 @@ Done:
       then whatever fontconfig's fallback picks for each character nothing
       else has (CJK in the user's language first, symbols, other scripts),
       as DirectWrite's does on Windows.
+- [x] Shortcuts: Windows' defaults (`keybindings.cpp`), after Windows
+      Terminal: Ctrl+Shift for sink's commands, as Konsole and GNOME Terminal
+      have them too, Ctrl+Tab and Ctrl+Alt+1-9 for tabs, Alt+arrows for
+      panes, F11 for full screen. None is one of KDE's or GNOME's own. Alt+Tab,
+      Alt+F4 and Ctrl+Alt+Del belong to the desktop; Super shortcuts are left
+      to the user, written `super+` (or `cmd+`) and shown as Super+. Ctrl+click
+      opens a link, as on Windows (which had the modifier but never opened
+      it, now fixed there too, untested). The README's paragraph on keys says
+      "on windows"; it wants Linux added when Linux ships.
+- [x] Primary selection: selecting with the mouse sets it, and a middle click
+      in a pane pastes it (unless the program there has asked for the mouse,
+      which then gets the click, or Shift is held, as for any click). The
+      clipboard proper is SDL's, on Wayland and X11 alike.
 - [x] Unit tests: everything passes except the picture-decoding test in
       `ansi_parser`, which needs Pictures below.
 
@@ -150,24 +163,22 @@ Next, roughly in order:
    for a tab to draw), keeping the frame, hit-testing and swapchain. Needs a
    Windows build and test. Then New Tab with Shell from `/etc/shells` on
    Linux.
-6. **Shortcuts:** Linux defaults after the Windows set (Ctrl+Shift for sink's
-   commands), and checking what GNOME and KDE reserve.
-7. **Pictures:** SDL3_image for decoding, plus EXIF orientation and ICC → sRGB
+6. **Pictures:** SDL3_image for decoding, plus EXIF orientation and ICC → sRGB
    (lcms2) to match macOS and Windows.
-8. **Video:** VAAPI decoding through the CPU first; then keep frames on the
+7. **Video:** VAAPI decoding through the CPU first; then keep frames on the
    GPU (Vulkan interop, like `video_d3d12.cpp`) if it's worth it.
-9. **Scaling:** Wayland fractional scaling and X11 `Xft.dpi`, with points kept
+8. **Scaling:** Wayland fractional scaling and X11 `Xft.dpi`, with points kept
     the same as on macOS.
-10. **Transparency:** clear glass through the Vulkan swapchain's alpha;
+9. **Transparency:** clear glass through the Vulkan swapchain's alpha;
     frosted glass on KDE through `org_kde_kwin_blur`. Other compositors get
     clear glass.
-11. **HDR:** through SDL on Wayland compositors that support
+10. **HDR:** through SDL on Wayland compositors that support
     `wp_color_management_v1` (KDE 6.x, recent GNOME).
-12. **Printing:** text through CUPS, or a PDF to `xdg-open`.
-13. **Packaging:** the AppImage (with AppImageUpdate/zsync for updates, in
+11. **Printing:** text through CUPS, or a PDF to `xdg-open`.
+12. **Packaging:** the AppImage (with AppImageUpdate/zsync for updates, in
     place of Sparkle) and the `rainsink` PKGBUILD for the AUR. Sparkle and
     WinSparkle don't apply; AUR users update through their package manager.
-14. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
+13. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
 
 ## Open problems
 

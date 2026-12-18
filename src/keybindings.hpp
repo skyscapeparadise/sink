@@ -27,20 +27,21 @@ struct Chord {
 };
 
 // "cmd+shift+d", "opt+cmd+left", "cmd+,", or the symbols menus use:
-// "⌘⇧D", "⌥⌘←". Modifier words: cmd/command/⌘, shift/⇧, opt/option/alt/⌥,
-// ctrl/control/⌃. Case doesn't matter. nullopt if it isn't a key.
+// "⌘⇧D", "⌥⌘←". Modifier words: cmd/command/super/win/⌘, shift/⇧,
+// opt/option/alt/⌥, ctrl/control/⌃. Case doesn't matter. nullopt if it isn't a key.
 std::optional<Chord> parse_chord(const std::string& text);
 
 // "opt+cmd+left": the canonical spelling, as the reference documents it.
 std::string to_string(const Chord& c);
 
 // As Windows shows a shortcut in a menu: "Ctrl+Shift+T", "Alt+Left",
-// "Ctrl+=". (macOS's menus draw their own, from the chord.)
+// "Ctrl+=", with the Super key as "Super+" on Linux. (macOS's menus draw
+// their own, from the chord.)
 std::string label(const Chord& c);
 
 // Shortcuts the system keeps for itself, which sink can't take over: on
 // macOS ⌘Q, ⌘H, ⌘M, ⌘`, ⌘Tab...; on Windows anything with the Windows key,
-// Alt+F4, Alt+Tab, Ctrl+Esc...
+// Alt+F4, Alt+Tab, Ctrl+Esc...; on Linux Alt+F4, Alt+Tab, Ctrl+Alt+Del.
 bool is_reserved(const Chord& c);
 
 struct Action {

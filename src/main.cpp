@@ -2496,6 +2496,21 @@ static bool delete_selection_in_prompt(TerminalWindow* tw) {
 
 static void set_input_broadcasting(AppState* state, bool on);
 
+#if defined(__linux__)
+// Linux's other clipboard, the primary selection: whatever was last
+// selected, in any program, pasted with a middle click. Selecting with the
+// mouse sets it; an empty selection leaves it as it was.
+static void set_primary_selection(Pane& pane) {
+    std::string text;
+    {
+        auto g = pane.lock();
+        if (!g->has_selection()) return;
+        text = g->get_selected_text();
+    }
+    if (!text.empty()) SDL_SetPrimarySelectionText(text.c_str());
+}
+#endif
+
 static void perform_cut_action(TerminalWindow* tw) {
     if (!tw) return;
     std::string selected_text;
@@ -2886,6 +2901,20 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
                 return SDL_APP_CONTINUE;
             }
 #endif
+#if defined(__linux__)
+            // A middle click in a pane pastes the primary selection, as in
+            // every Linux terminal. (When the program in the pane has asked
+            // for the mouse, the click went to it above instead.)
+            if (event->button.button == SDL_BUTTON_MIDDLE && event->button.y >= get_top_offset_pts(target_tw)) {
+                if (SDL_HasPrimarySelectionText()) {
+                    if (char* text = SDL_GetPrimarySelectionText()) {
+                        paste_into_pane(target_tw->fpane(), text);
+                        SDL_free(text);
+                    }
+                }
+                return SDL_APP_CONTINUE;
+            }
+#endif
             if (event->button.button == SDL_BUTTON_LEFT) {
                 float mx = event->button.x;
                 float my = event->button.y;
@@ -2926,19 +2955,17 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
                 // selection -- the same modifier-gated affordance VS Code,
                 // iTerm2, and Kitty all use so a plain click still just
                 // places the cursor/selects.
-#if defined(_WIN32)
-                // Ctrl+Click on Windows, as there.
-                constexpr SDL_Keymod kLinkMod = SDL_KMOD_CTRL;
-#else
+#if defined(__APPLE__)
                 constexpr SDL_Keymod kLinkMod = SDL_KMOD_GUI;
+#else
+                // Ctrl+Click on Windows and Linux, as their terminals do.
+                constexpr SDL_Keymod kLinkMod = SDL_KMOD_CTRL;
 #endif
                 if ((SDL_GetModState() & kLinkMod) && event->button.clicks == 1) {
                     uint32_t link_id = target_tw->fpane().lock()->get_cell_at(col, row).hyperlink_id;
                     if (link_id != 0) {
                         std::string uri = target_tw->fpane().lock()->get_hyperlink_uri(link_id);  // a copy: the grid owns the original
-#if defined(__APPLE__)
                         open_url_if_safe(uri.c_str());
-#endif
                         return SDL_APP_CONTINUE;
                     }
                 }
@@ -3018,6 +3045,9 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
                     }
                 }
                 target_tw->fpane().lock()->end_selection();
+#if defined(__linux__)
+                set_primary_selection(target_tw->fpane());
+#endif
             }
         }
     } else if (event->type == SDL_EVENT_TEXT_INPUT) {

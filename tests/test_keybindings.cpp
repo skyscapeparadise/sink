@@ -46,12 +46,14 @@ static void test_parse() {
     CHECK(key("cmd+") == "(none)");
     CHECK(key("cmd+banana") == "(none)");
     CHECK(key("hyper+k") == "(none)");
+    CHECK(key("super+shift+d") == "shift+cmd+d");            // Linux's name for it
+    CHECK(key("win+e") == "cmd+e");
     CHECK(key("f21") == "(none)");
 }
 
-#if defined(_WIN32)
-// Windows' defaults: Ctrl+Shift for the terminal's commands, leaving Ctrl
-// alone to the shell.
+#if defined(_WIN32) || defined(__linux__)
+// Windows' defaults, which Linux shares: Ctrl+Shift for the terminal's
+// commands, leaving Ctrl alone to the shell.
 static void test_defaults() {
     std::vector<Binding> b = resolve({});
     for (const Action& a : actions()) {
@@ -77,7 +79,14 @@ static void test_defaults() {
     CHECK(label(*key_for(b, "select_pane_left")) == "Alt+Left");
     CHECK(label(*key_for(b, "zoom_pane")) == "Ctrl+Shift+Enter");
     CHECK(label(*key_for(b, "font_bigger")) == "Ctrl+=");
+#if defined(_WIN32)
     CHECK(is_reserved(*parse_chord("alt+f4")) && is_reserved(*parse_chord("cmd+e")));
+#else
+    // The desktop's own; Super shortcuts are left to the user.
+    CHECK(is_reserved(*parse_chord("alt+f4")) && is_reserved(*parse_chord("ctrl+alt+del")));
+    CHECK(!is_reserved(*parse_chord("cmd+e")) && !is_reserved(*parse_chord("ctrl+alt+backspace")));
+    CHECK(label(*parse_chord("super+e")) == "Super+E");
+#endif
 }
 
 static void test_user_bindings() {
@@ -86,7 +95,11 @@ static void test_user_bindings() {
                                        { "alt+f4", "copy", "", false, 4 } }, &problems);
     CHECK(find(b, *parse_chord("ctrl+shift+e"))->action == "split_right");
     CHECK(!find(b, *parse_chord("alt+shift+=")));  // moved, so freed
+#if defined(_WIN32)
     CHECK(problems.size() == 1 && problems[0].message.find("belongs to Windows") != std::string::npos);
+#else
+    CHECK(problems.size() == 1 && problems[0].message.find("belongs to the desktop") != std::string::npos);
+#endif
 }
 #else
 static void test_defaults() {
