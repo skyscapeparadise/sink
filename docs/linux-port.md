@@ -152,8 +152,17 @@ Done:
       in a pane pastes it (unless the program there has asked for the mouse,
       which then gets the click, or Shift is held, as for any click). The
       clipboard proper is SDL's, on Wayland and X11 alike.
-- [x] Unit tests: everything passes except the picture-decoding test in
-      `ansi_parser`, which needs Pictures below.
+- [x] Pictures (`picture.cpp`): the vendored SDL3_image decodes PNG, JPEG,
+      GIF (its first frame) and BMP. The EXIF orientation (JPEG's APP1,
+      PNG's `eXIf`) and the colour profile (JPEG's APP2, PNG's `iCCP`) are
+      read from the file by sink, and an RGB profile is converted to sRGB
+      through lcms2 2.20, vendored and static (`vendor/build_lcms2.sh`), so
+      a Display P3 photo looks as on macOS and Windows. Shrinking is a box
+      filter, weighted by alpha. Checked with made-up PNGs (orientations 6
+      and 8, a P3 profile), a JPEG with an EXIF block spliced in, and
+      broken input, under AddressSanitizer. HEIC, WebP, AVIF, JPEG XL and
+      TIFF need decoders sink doesn't bring yet.
+- [x] Unit tests: all pass.
 
 Next, roughly in order:
 
@@ -163,22 +172,23 @@ Next, roughly in order:
    for a tab to draw), keeping the frame, hit-testing and swapchain. Needs a
    Windows build and test. Then New Tab with Shell from `/etc/shells` on
    Linux.
-6. **Pictures:** SDL3_image for decoding, plus EXIF orientation and ICC → sRGB
-   (lcms2) to match macOS and Windows.
-7. **Video:** VAAPI decoding through the CPU first; then keep frames on the
+6. **Video:** VAAPI decoding through the CPU first; then keep frames on the
    GPU (Vulkan interop, like `video_d3d12.cpp`) if it's worth it.
-8. **Scaling:** Wayland fractional scaling and X11 `Xft.dpi`, with points kept
+7. **Scaling:** Wayland fractional scaling and X11 `Xft.dpi`, with points kept
     the same as on macOS.
-9. **Transparency:** clear glass through the Vulkan swapchain's alpha;
+8. **Transparency:** clear glass through the Vulkan swapchain's alpha;
     frosted glass on KDE through `org_kde_kwin_blur`. Other compositors get
     clear glass.
-10. **HDR:** through SDL on Wayland compositors that support
+9. **HDR:** through SDL on Wayland compositors that support
     `wp_color_management_v1` (KDE 6.x, recent GNOME).
-11. **Printing:** text through CUPS, or a PDF to `xdg-open`.
-12. **Packaging:** the AppImage (with AppImageUpdate/zsync for updates, in
+10. **Printing:** text through CUPS, or a PDF to `xdg-open`.
+11. **Packaging:** the AppImage (with AppImageUpdate/zsync for updates, in
     place of Sparkle) and the `rainsink` PKGBUILD for the AUR. Sparkle and
     WinSparkle don't apply; AUR users update through their package manager.
-13. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
+    Both ship the license texts `releases/package.sh` copies, plus lcms2's
+    (MIT, `vendor/lcms2/LICENSE`), which only Linux bundles; the README's
+    list of bundled libraries wants lcms2 then too.
+12. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
 
 ## Open problems
 

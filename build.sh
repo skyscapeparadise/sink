@@ -36,6 +36,11 @@ echo "  checking vendored text stack (libpng, freetype, harfbuzz, SDL3_ttf)..."
 echo "  checking vendored shader compiler (glslang, SPIRV-Cross)..."
 ./vendor/build_shader_compiler.sh
 
+if [ "$(uname -s)" = Linux ]; then
+    echo "  checking vendored lcms2..."
+    ./vendor/build_lcms2.sh
+fi
+
 # 2. Configure. This runs every time rather than only when build/ is missing.
 # CMake is a no-op when nothing has changed, and skipping it meant an existing
 # build/ kept whatever sysroot it was first configured with -- so the one case

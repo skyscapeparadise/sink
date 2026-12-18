@@ -51,6 +51,7 @@ vendor/sdl3/
 vendor/sdl3_image/
 vendor/textstack/
 vendor/shaderc/
+vendor/lcms2/
 vendor/sparkle/
 vendor/zlib/
 vendor/conpty/

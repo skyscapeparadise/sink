@@ -1,8 +1,9 @@
 #pragma once
 
-// Opening pictures with macOS's own decoders (ImageIO): JPEG, PNG, HEIC, GIF
-// (its first frame), WebP, TIFF, BMP and whatever else macOS knows. Used by
-// sinkview and by image backgrounds.
+// Opening pictures with the system's own decoders: ImageIO on macOS (JPEG,
+// PNG, HEIC, GIF's first frame, WebP, TIFF, BMP and whatever else macOS
+// knows), WIC on Windows. Linux has none, so there it's SDL3_image: PNG,
+// JPEG, GIF and BMP. Used by sinkview and by image backgrounds.
 //
 // Pictures come out upright, the way Photos shows them (EXIF orientation
 // applied), in sRGB, as straight (not premultiplied) RGBA.
@@ -28,7 +29,7 @@ public:
     Source& operator=(const Source&) = delete;
     Source& operator=(Source&&) = delete;
 
-    // False when macOS can't open it as a picture.
+    // False when it can't be opened as a picture.
     bool ok() const;
     // Its size upright, without decoding it. False if it has none.
     bool size(int& w, int& h) const;
@@ -37,7 +38,7 @@ public:
 
 private:
     explicit Source(void* ref) : ref_(ref) {}
-    void* ref_ = nullptr;  // a CGImageSourceRef
+    void* ref_ = nullptr;  // a CGImageSourceRef, an IWICBitmapDecoder, or picture.cpp's own
 };
 
 // Whether a path names a picture, by its extension -- for telling a picture

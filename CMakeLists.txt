@@ -236,6 +236,20 @@ if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendor/zlib/include/zlib.h")
 endif()
 find_package(ZLIB REQUIRED)
 
+# Little CMS on Linux, for pictures' colour profiles (picture.cpp): macOS and
+# Windows convert to sRGB themselves. Static, from vendor/build_lcms2.sh.
+if(NOT APPLE AND NOT WIN32)
+    set(SINK_LCMS2 "${CMAKE_CURRENT_SOURCE_DIR}/vendor/lcms2")
+    if(NOT EXISTS "${SINK_LCMS2}/lib/liblcms2.a")
+        message(FATAL_ERROR "Vendored lcms2 not found. Run vendor/build_lcms2.sh.")
+    endif()
+    add_library(sink_lcms2 STATIC IMPORTED)
+    set_target_properties(sink_lcms2 PROPERTIES
+        IMPORTED_LOCATION "${SINK_LCMS2}/lib/liblcms2.a"
+        INTERFACE_INCLUDE_DIRECTORIES "${SINK_LCMS2}/include"
+        INTERFACE_LINK_LIBRARIES "m;pthread")
+endif()
+
 # Find FFmpeg. pkg-config on macOS; Windows has no pkg-config, so there the
 # same PkgConfig:: targets are made by hand from vendor/ffmpeg's import
 # libraries and DLLs.
@@ -398,6 +412,7 @@ target_link_libraries(sink PRIVATE
     SDL3_ttf::SDL3_ttf
     SDL3_image::SDL3_image
     ZLIB::ZLIB
+    $<TARGET_NAME_IF_EXISTS:sink_lcms2>
     PkgConfig::AVCODEC
     PkgConfig::AVFORMAT
     PkgConfig::AVUTIL
@@ -465,6 +480,7 @@ target_link_libraries(sink_tests PRIVATE
     SDL3_ttf::SDL3_ttf
     SDL3_image::SDL3_image
     ZLIB::ZLIB
+    $<TARGET_NAME_IF_EXISTS:sink_lcms2>
 )
 add_test(NAME ansi_parser COMMAND sink_tests)
 
