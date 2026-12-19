@@ -615,6 +615,51 @@ static void test_decstbm_basic_scroll() {
     CHECK(row_text(g, 5) == "r5");
 }
 
+// Homebrew's download progress, reduced to its control sequences. It ends
+// with CSI ? 7 r (XTRESTORE), which sink used to take as DECSTBM: scroll
+// region rows 7 to the bottom, cursor home, and everything after it drawn
+// over the top of the screen.
+static void test_private_marker_not_plain_sequence() {
+    TerminalGrid g; g.resize(20, 10);
+    ANSIParser p;
+    feed(p, g, "a\r\nb\r\nc\r\nd\r\n");
+    feed(p, g, "\x1b[?25l\x1b[?7s\x1b[?7l");
+    feed(p, g, "\x1b[?2026h\r1 x\x1b[K\n\r2 y\x1b[K\x1b[0G\x1b[1F\x1b[?2026l");
+    feed(p, g, "\x1b[1B\x1b[?7h\x1b[?7r\x1b[?25h");
+    CHECK(g.get_scroll_top() == 0);
+    CHECK(g.get_scroll_bottom() == 9);
+    CHECK(g.get_cursor_row() == 5);
+    feed(p, g, "\r\nnext");
+    CHECK(row_text(g, 6) == "next");
+    CHECK(row_text(g, 0) == "a");
+
+    // XTMODKEYS is not SGR, and XTSMGRAPHICS is not a scroll
+    feed(p, g, "\x1b[>4;2m");
+    CHECK(g.get_current_attrs() == 0);
+    feed(p, g, "\x1b[?1;1S");
+    CHECK(row_text(g, 0) == "a");
+    // DECCARA (CSI ... $ r) is not DECSTBM either
+    feed(p, g, "\x1b[1;1;2;2;1$r");
+    CHECK(g.get_scroll_top() == 0);
+    CHECK(g.get_cursor_row() == 6);
+}
+
+// DECAWM off: the last column is overwritten rather than wrapped past.
+static void test_decawm() {
+    TerminalGrid g; g.resize(5, 3);
+    ANSIParser p;
+    feed(p, g, "\x1b[?7labcdefg");
+    CHECK(row_text(g, 0) == "abcdg");
+    CHECK(g.get_cursor_row() == 0);
+    CHECK(g.get_cursor_col() == 4);
+    feed(p, g, "\x1b[?7h\r\nabcdefg");
+    CHECK(row_text(g, 1) == "abcde");
+    CHECK(row_text(g, 2) == "fg");
+    // DECSTR turns it back on
+    feed(p, g, "\x1b[?7l\x1b[!p");
+    CHECK(g.is_autowrap());
+}
+
 static void test_decstbm_reset() {
     TerminalGrid g; g.resize(20, 6);
     ANSIParser p;
@@ -1455,9 +1500,12 @@ static void test_decrqm() {
     CHECK(g.take_pending_reply() == "\x1b[?47;1$y");
     feed(p, g, "\x1b[?1049l");
 
-    // 3 = permanently set: sink always wraps and cannot be told not to.
+    // DECAWM is on by default and can be turned off.
     feed(p, g, "\x1b[?7$p");
-    CHECK(g.take_pending_reply() == "\x1b[?7;3$y");
+    CHECK(g.take_pending_reply() == "\x1b[?7;1$y");
+    feed(p, g, "\x1b[?7l\x1b[?7$p");
+    CHECK(g.take_pending_reply() == "\x1b[?7;2$y");
+    feed(p, g, "\x1b[?7h");
 
     // 4 = permanently reset, for ANSI modes sink does not implement.
     feed(p, g, "\x1b[4$p");
@@ -3233,6 +3281,8 @@ int main() {
     test_decstr();
     test_xtwinops();
     test_decrqm();
+    test_private_marker_not_plain_sequence();
+    test_decawm();
     test_kitty_keyboard_flags();
     test_kitty_keyboard_encoding();
     test_dropped_path_quoting();

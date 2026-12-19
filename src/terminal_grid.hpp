@@ -171,6 +171,10 @@ public:
     // confined to the region. Toggling it, like DECSTBM, homes the cursor.
     void set_origin_mode(bool on) { origin_mode_ = on; }
     bool is_origin_mode() const { return origin_mode_; }
+    // DECAWM (mode 7). Off, a character written in the last column leaves
+    // the cursor there, and the next one overwrites it instead of wrapping.
+    void set_autowrap(bool on) { autowrap_ = on; if (!on) wrap_pending_ = false; }
+    bool is_autowrap() const { return autowrap_; }
     void cursor_home(); // (scroll_top_, 0) if origin mode is set, else (0, 0)
     void index();                       // IND / LF: down one, scrolling at the bottom margin
     void reverse_index();               // RI: up one, scrolling at the top margin
@@ -721,6 +725,7 @@ private:
     int scroll_top_ = 0;
     int scroll_bottom_ = 0;
     bool origin_mode_ = false;
+    bool autowrap_ = true;
     void shift_rows_up(int top, int bottom, int count);
     void shift_rows_down(int top, int bottom, int count);
 

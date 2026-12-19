@@ -451,6 +451,7 @@ void TerminalGrid::soft_reset() {
     // what programs are actually written against.
     cursor_visible_ = true;
     origin_mode_ = false;
+    autowrap_ = true;
     // The VT510 list for DECSTR does not mention the keypad, but leaving it in
     // application mode is exactly the kind of stranded state a soft reset is
     // sent to clear -- an app that exits without restoring it would otherwise
@@ -565,7 +566,7 @@ int TerminalGrid::write_run(const char* ascii, int n) {
     // than moving past it.
     if (cursor_col_ + n >= cols_) {
         cursor_col_ = cols_ - 1;
-        wrap_pending_ = true;
+        wrap_pending_ = autowrap_;
     } else {
         cursor_col_ += n;
     }
@@ -733,7 +734,8 @@ void TerminalGrid::write_character(char32_t codepoint) {
     // A double-width glyph cannot straddle a line break, so if only one column
     // is left it wraps first rather than being split. This is the one case
     // where the wrap happens *before* the write instead of being deferred.
-    if (width == 2 && cursor_col_ == cols_ - 1) {
+    // With auto-wrap off there is no next line to go to, so it doesn't.
+    if (width == 2 && cursor_col_ == cols_ - 1 && autowrap_) {
         if (cursor_row_ < static_cast<int>(row_wrapped_.size())) {
             row_wrapped_[cursor_row_] = true;
         }
@@ -769,7 +771,7 @@ void TerminalGrid::write_character(char32_t codepoint) {
 
     if (cursor_col_ + width >= cols_) {
         cursor_col_ = cols_ - 1;
-        wrap_pending_ = true;
+        wrap_pending_ = autowrap_;
     } else {
         cursor_col_ += width;
     }
@@ -1184,6 +1186,7 @@ void TerminalGrid::full_reset() {
     scroll_top_ = 0;
     scroll_bottom_ = rows_ - 1;
     origin_mode_ = false;
+    autowrap_ = true;
     app_keypad_ = false;
     cursor_shape_ = CursorShape::Block;
     reset_tab_stops();

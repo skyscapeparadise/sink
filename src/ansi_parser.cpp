@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <unordered_map>
 
 #include <array>
@@ -1333,9 +1334,7 @@ static int query_private_mode(const TerminalGrid& grid, int ps) {
     switch (ps) {
         case 1:    return b(grid.is_app_cursor_keys());        // DECCKM
         case 6:    return b(grid.is_origin_mode());            // DECOM
-        // DECAWM. sink always wraps and offers no way to turn it off, which
-        // is exactly what "permanently set" is for.
-        case 7:    return kModePermanentlySet;
+        case 7:    return b(grid.is_autowrap());               // DECAWM
         case 9:    return b(grid.get_mouse_mode() == 9);       // X10 mouse
         case 25:   return b(grid.is_cursor_visible());         // DECTCEM
         case 47:
@@ -1418,6 +1417,27 @@ void ANSIParser::process_csi_sequence(TerminalGrid& grid, char command) {
         if (v == 0) v = default_val;
         return std::min(v, kMaxCountParam);
     };
+
+    // A private marker or an intermediate byte makes it a different
+    // sequence from the one its final byte names on its own, so anything
+    // carrying one that isn't handled below is dropped rather than run as
+    // the plain sequence. Homebrew ends its download progress with
+    // "CSI ? 7 r" (XTRESTORE: put auto-wrap back the way it was), and taken
+    // as DECSTBM it set the scroll region to rows 7 through the bottom and
+    // sent the cursor home, so everything after it was written over the
+    // top of the screen. vim's "CSI > 4 ; 2 m" (XTMODKEYS) was SGR
+    // underline + dim, and sixel's "CSI ? 1 ; 1 S" a scroll.
+    {
+        bool marker_ok = true;
+        switch (csi_private_) {
+            case 0:   break;
+            case '?': marker_ok = std::strchr("hlnspuJK", command) != nullptr; break;
+            case '>': marker_ok = command == 'c' || command == 'u'; break;
+            default:  marker_ok = command == 'u'; break; // '<' and '='
+        }
+        const bool intermediate_ok = csi_intermediate_ == 0 || command == 'p' || command == 'q';
+        if (!marker_ok || !intermediate_ok) return;
+    }
 
     switch (command) {
         case 'm': { // Select Graphic Rendition (SGR)
@@ -1752,6 +1772,7 @@ void ANSIParser::process_csi_sequence(TerminalGrid& grid, char command) {
                         grid.set_origin_mode(set);
                         grid.cursor_home();
                         break;
+                    case 7:    grid.set_autowrap(set); break;        // DECAWM
                     case 25:   grid.set_cursor_visible(set); break;  // DECTCEM
                     case 1049: // save cursor + switch to alt screen (and back)
                     case 47:   // older switch-only variants, same handling:
