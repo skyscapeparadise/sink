@@ -701,6 +701,13 @@ void ANSIParser::process_char(TerminalGrid& grid, char32_t c) {
                     default:
                         break;   // NA_PRINT: fall through to the write path
                 }
+            } else if (c <= 0x9F) {
+                // C1 controls (U+0080-U+009F) that arrived UTF-8 encoded.
+                // They have no glyph, and acting on them would let a stray
+                // two-byte sequence in a cat'd file start an escape; kitty,
+                // Alacritty and VTE drop them too. They were printed, so
+                // U+009B "2C" showed up as a box and "2C".
+                return;
             } else if (c >= 0x200B) {
                 // Zero-width characters that carry no meaning for the cell
                 // they land next to: a break opportunity, a word joiner, a

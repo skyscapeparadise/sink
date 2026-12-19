@@ -746,6 +746,15 @@ static void test_sgr_underline_styles_and_colors() {
     }
 }
 
+// C1 controls sent as UTF-8 are neither printed nor acted on.
+static void test_utf8_c1_dropped() {
+    TerminalGrid g; g.resize(10, 2);
+    ANSIParser p;
+    feed(p, g, "a\xc2\x9b" "2Cb\xc2\x85" "c\xc2\xa0" "d");
+    CHECK(row_text(g, 0) == "a2Cbc?d");   // U+00A0 (NBSP) still prints
+    CHECK(g.get_cursor_row() == 0);       // U+0085 (NEL) didn't move it
+}
+
 // IRM: printed text pushes the rest of the line right.
 static void test_insert_mode() {
     TerminalGrid g; g.resize(10, 2);
@@ -3397,6 +3406,7 @@ int main() {
     test_decawm();
     test_sgr_underline_styles_and_colors();
     test_insert_mode();
+    test_utf8_c1_dropped();
     test_esc_intermediates_swallowed();
     test_kitty_keyboard_flags();
     test_kitty_keyboard_encoding();
