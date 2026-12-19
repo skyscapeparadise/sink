@@ -418,6 +418,7 @@ bool PTYBridge::spawn(int cols, int rows, const std::string& cwd, int /*cell_px_
     env[L"LANG"] = L"en_US.UTF-8";
     env[L"LC_ALL"] = L"en_US.UTF-8";
     env[L"TERM_PROGRAM"] = L"sink";
+    env[L"COLORTERM"] = L"truecolor"; // 24-bit colour; see pty_bridge.cpp
     env[L"TERM_PROGRAM_VERSION"] = win::widen(SINK_VERSION);
     {
         // The sinkdemo/sinksing stub's handshake (demo_end): two events,

@@ -660,6 +660,117 @@ static void test_decawm() {
     CHECK(g.is_autowrap());
 }
 
+
+// SGR subparameters: 4:N is the kind of underline, 58 colours it, and the
+// colon form of a colour may carry a colour space slot. Each of these used
+// to be read as a list of separate SGR codes.
+static void test_sgr_underline_styles_and_colors() {
+    auto cell = [](const std::string& in, TerminalGrid& g) {
+        g.resize(10, 2);
+        ANSIParser p;
+        feed(p, g, in + "X");
+        return g.get_cell_at(0, 0);
+    };
+    {
+        TerminalGrid g; Cell c = cell("\x1b[4:3m", g);
+        CHECK(c.attrs == ATTR_UNDERLINE);                  // not italic
+        CHECK((c.style & kStyleUnderlineMask) == UL_CURLY);
+    }
+    {
+        TerminalGrid g; Cell c = cell("\x1b[4:3m\x1b[4:0m", g);
+        CHECK(c.attrs == 0);
+        CHECK(c.style == 0);
+    }
+    {
+        TerminalGrid g; Cell c = cell("\x1b[21m", g);
+        CHECK((c.style & kStyleUnderlineMask) == UL_DOUBLE);
+        CHECK(c.attrs == ATTR_UNDERLINE);
+    }
+    {
+        TerminalGrid g; Cell c = cell("\x1b[4:5m\x1b[24m", g);
+        CHECK(c.attrs == 0);
+        CHECK(c.style == 0);
+    }
+    {
+        TerminalGrid g; Cell c = cell("\x1b[4;58;2;255;0;7m", g);
+        CHECK(c.attrs == ATTR_UNDERLINE);                  // not reverse
+        SDL_FColor ul;
+        CHECK(g.underline_color_of(c, ul));
+        CHECK(color_near(pack_color(ul), 1.0f, 0.0f, 7 / 255.0f));
+    }
+    {
+        TerminalGrid g; Cell c = cell("\x1b[58;5;1m", g);
+        CHECK(c.attrs == 0);                               // not bold
+        SDL_FColor ul;
+        CHECK(g.underline_color_of(c, ul));
+    }
+    {
+        TerminalGrid g; Cell c = cell("\x1b[58:2::255:128:0m", g);
+        SDL_FColor ul;
+        CHECK(g.underline_color_of(c, ul));
+        CHECK(color_near(pack_color(ul), 1.0f, 128 / 255.0f, 0.0f));
+    }
+    {
+        TerminalGrid g; Cell c = cell("\x1b[58;5;1m\x1b[59m", g);
+        SDL_FColor ul;
+        CHECK(!g.underline_color_of(c, ul));
+    }
+    {
+        TerminalGrid g; Cell c = cell("\x1b[58;5;1;4:2m\x1b[0m", g);
+        SDL_FColor ul;
+        CHECK(!g.underline_color_of(c, ul));
+        CHECK(c.style == 0);
+    }
+    {
+        // Colon form with the colour space slot, and without it
+        TerminalGrid g; Cell c = cell("\x1b[38:2::10:20:30m", g);
+        CHECK(c.attrs == 0);
+        CHECK(color_near(g, c.fg, 10 / 255.0f, 20 / 255.0f, 30 / 255.0f));
+    }
+    {
+        TerminalGrid g; Cell c = cell("\x1b[38:2:10:20:30m", g);
+        CHECK(color_near(g, c.fg, 10 / 255.0f, 20 / 255.0f, 30 / 255.0f));
+    }
+    {
+        TerminalGrid g; Cell c = cell("\x1b[48:5:196;1m", g);
+        CHECK(c.attrs == ATTR_BOLD);
+    }
+    {
+        TerminalGrid g; Cell c = cell("\x1b[8m", g);
+        CHECK(c.style & kStyleConceal);
+        CHECK(row_text(g, 0) == "X");                      // still there to copy
+    }
+    {
+        TerminalGrid g; Cell c = cell("\x1b[8m\x1b[28m", g);
+        CHECK(!(c.style & kStyleConceal));
+    }
+}
+
+// IRM: printed text pushes the rest of the line right.
+static void test_insert_mode() {
+    TerminalGrid g; g.resize(10, 2);
+    ANSIParser p;
+    feed(p, g, "abc\r\x1b[4hXY");
+    CHECK(row_text(g, 0) == "XYabc");
+    CHECK(g.get_cursor_col() == 2);
+    feed(p, g, "\x1b[4$p");
+    CHECK(g.take_pending_reply() == "\x1b[4;1$y");
+    feed(p, g, "\x1b[4lZ");
+    CHECK(row_text(g, 0) == "XYZbc");
+    feed(p, g, "\x1b[4h\x1b[!p");
+    CHECK(!g.is_insert_mode());
+}
+
+// ESC with an intermediate sink doesn't act on is still swallowed whole.
+static void test_esc_intermediates_swallowed() {
+    for (const char* in : {"\x1b#8X", "\x1b%GX", "\x1b FX", "\x1b#\x1b[1mX"}) {
+        TerminalGrid g; g.resize(10, 2);
+        ANSIParser p;
+        feed(p, g, in);
+        CHECK(row_text(g, 0) == "X");
+    }
+}
+
 static void test_decstbm_reset() {
     TerminalGrid g; g.resize(20, 6);
     ANSIParser p;
@@ -1507,9 +1618,10 @@ static void test_decrqm() {
     CHECK(g.take_pending_reply() == "\x1b[?7;2$y");
     feed(p, g, "\x1b[?7h");
 
-    // 4 = permanently reset, for ANSI modes sink does not implement.
     feed(p, g, "\x1b[4$p");
-    CHECK(g.take_pending_reply() == "\x1b[4;4$y");     // IRM, note no '?'
+    CHECK(g.take_pending_reply() == "\x1b[4;2$y");     // IRM, reset; note no '?'
+
+    // 4 = permanently reset, for ANSI modes sink does not implement.
     feed(p, g, "\x1b[20$p");
     CHECK(g.take_pending_reply() == "\x1b[20;4$y");    // LNM
 
@@ -3283,6 +3395,9 @@ int main() {
     test_decrqm();
     test_private_marker_not_plain_sequence();
     test_decawm();
+    test_sgr_underline_styles_and_colors();
+    test_insert_mode();
+    test_esc_intermediates_swallowed();
     test_kitty_keyboard_flags();
     test_kitty_keyboard_encoding();
     test_dropped_path_quoting();

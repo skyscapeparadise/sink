@@ -26,6 +26,19 @@ enum CellAttr : uint8_t {
     ATTR_WIDE_CONT     = 1 << 6,
 };
 
+// Cell::style: the underline's shape, and conceal. Kept out of attrs, whose
+// bits are all spoken for. ATTR_UNDERLINE still says whether there is an
+// underline at all; this says which kind.
+enum UnderlineStyle : uint8_t {
+    UL_SINGLE = 0,  // also what a style of 0 means with ATTR_UNDERLINE set
+    UL_DOUBLE = 2,
+    UL_CURLY  = 3,
+    UL_DOTTED = 4,
+    UL_DASHED = 5,
+};
+inline constexpr uint8_t kStyleUnderlineMask = 0x07;
+inline constexpr uint8_t kStyleConceal = 1 << 3;   // SGR 8: drawn, minus the glyph
+
 // Cell colours packed to 8 bits per channel.
 //
 // Every source of a terminal colour is already 8-bit -- the 16-colour and
@@ -80,15 +93,18 @@ struct ColorScheme {
 
 // Field order is unchanged from when fg/bg were SDL_FColor: with 4-byte
 // alignment, moving hyperlink_id ahead of attrs would not shrink this any
-// further, and keeping the order means the aggregate initialisers throughout
-// terminal_grid.cpp stay correct.
+// further. style and underline_color sit in what was padding after attrs, so
+// they cost nothing either.
 struct Cell {
     char32_t codepoint;
     PackedColor fg;
     PackedColor bg;
     uint8_t attrs = 0;
+    uint8_t style = 0;            // UnderlineStyle | kStyleConceal
+    uint16_t underline_color = 0; // 0 = the text's colour; see TerminalGrid::underline_color_of
     uint32_t hyperlink_id = 0; // 0 = no link; see TerminalGrid::get_hyperlink_uri
 };
+static_assert(sizeof(Cell) == 20, "Cell's size is what scroll_up() pays per newline");
 
 // A cell holds one codepoint, and plenty of text needs more than one to make a
 // single visible character: a base with stacking marks that have no
@@ -308,6 +324,29 @@ public:
     const SDL_FColor& get_current_bg() const { return current_bg_; }
     void set_current_attrs(uint8_t attrs) { current_attrs_ = attrs; }
     uint8_t get_current_attrs() const { return current_attrs_; }
+    void set_current_style(uint8_t style) { current_style_ = style; }
+    uint8_t get_current_style() const { return current_style_; }
+
+    // SGR 58 / 59. Cells hold a 16-bit index into a table of the colours
+    // seen, rather than the colour, so that Cell doesn't grow; 0 is "the
+    // text's own colour", which is also what a full table falls back to.
+    void set_current_underline_color(PackedColor c);
+    void set_current_underline_color_index(int index) {
+        set_current_underline_color(palette_ref(std::clamp(index, 0, 255)));
+    }
+    void set_current_underline_color_default() { current_underline_color_ = 0; }
+    uint16_t get_current_underline_color() const { return current_underline_color_; }
+    // The colour a cell's underline is drawn in, if it has its own.
+    bool underline_color_of(const Cell& cell, SDL_FColor& out) const {
+        if (cell.underline_color == 0 || cell.underline_color > underline_colors_.size()) return false;
+        out = color_of(underline_colors_[cell.underline_color - 1]);
+        return true;
+    }
+
+    // IRM (ANSI mode 4): printed characters push the rest of the line right
+    // instead of replacing what was under the cursor.
+    void set_insert_mode(bool on) { insert_mode_ = on; }
+    bool is_insert_mode() const { return insert_mode_; }
 
     // OSC 8 hyperlinks. set_current_hyperlink("") clears (the OSC 8;;ST
     // close form); a non-empty URI is deduped against previously-seen URIs
@@ -847,7 +886,15 @@ private:
     PackedColor current_fg_packed_ = {230, 230, 230, 255};
     PackedColor current_bg_packed_ = {0, 0, 0, 0};
     uint8_t current_attrs_ = 0;
+    uint8_t current_style_ = 0;
+    uint16_t current_underline_color_ = 0;
     uint32_t current_hyperlink_id_ = 0;
+    bool insert_mode_ = false;
+
+    // See set_current_underline_color. Never cleared: cells in scrollback
+    // may still refer to an entry.
+    std::vector<PackedColor> underline_colors_;
+    std::unordered_map<uint32_t, uint16_t> underline_color_ids_;
 
     // Hyperlink dedup table. hyperlink_uris_[id - 1] is the URI for `id`
     // (id 0 reserved to mean "no link"). Capped so a session that streams

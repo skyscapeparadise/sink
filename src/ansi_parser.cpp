@@ -67,6 +67,8 @@ ANSIParser::~ANSIParser() {}
 
 void ANSIParser::reset_csi() {
     csi_params_.clear();
+    csi_sub_.clear();
+    csi_next_sub_ = false;
     csi_acc_ = 0;
     csi_acc_digits_ = false;
     csi_private_ = 0;
@@ -795,9 +797,25 @@ void ANSIParser::process_char(TerminalGrid& grid, char32_t c) {
                 // (e.g. 'B' = US-ASCII, '0' = DEC line drawing) follows.
                 charset_designator_ = static_cast<char>(c);
                 state_ = STATE_CHARSET;
+            } else if (c >= 0x20 && c <= 0x2F) {
+                // Any other intermediate: ESC # 8 (DECALN), ESC % G (select
+                // UTF-8), ESC SP F (7-bit controls). None of them does
+                // anything here, but dropping only the ESC left the final
+                // byte to be printed, so ESC # 8 showed an "8".
+                state_ = STATE_ESC_INTERMEDIATE;
             } else {
                 state_ = STATE_NORMAL;
             }
+            break;
+        }
+        case STATE_ESC_INTERMEDIATE: {
+            if (c == 0x1b) {
+                state_ = STATE_ESCAPE;
+                reset_csi();
+            } else if (c >= 0x30 && c <= 0x7E) {
+                state_ = STATE_NORMAL; // the final byte
+            }
+            // further intermediates, and stray controls, are consumed
             break;
         }
         case STATE_STR: {
@@ -881,9 +899,11 @@ void ANSIParser::process_char(TerminalGrid& grid, char32_t c) {
                 csi_acc_digits_ = true;
             } else if (c == ';' || c == ':') {
                 // ':' is the ITU subparameter separator (e.g. SGR 38:5:196).
-                // Treating it like ';' keeps the digits from concatenating
-                // into a single garbage parameter; the colon-form extended
-                // color sequences then parse identically to the ';' form.
+                // Parameters are stored flat either way, with csi_sub_ noting
+                // which came after a colon: SGR needs to know, because
+                // "4:3" (curly underline) and "4;3" (underline, italic) are
+                // different requests, and 38:2::r:g:b has a colour space
+                // slot that 38;2;r;g;b does not.
                 // An empty parameter (";;" or a leading ";") is 0, which is
                 // what the accumulator already holds when no digits arrived.
                 //
@@ -896,7 +916,9 @@ void ANSIParser::process_char(TerminalGrid& grid, char32_t c) {
                 // uses at most a handful).
                 if (csi_params_.size() < kMaxCsiParams) {
                     csi_params_.push_back(csi_acc_);
+                    csi_sub_.push_back(csi_next_sub_);
                 }
+                csi_next_sub_ = (c == ':');
                 csi_acc_ = 0;
                 csi_acc_digits_ = false;
             } else if (c >= 0x20 && c <= 0x2F) {
@@ -906,6 +928,7 @@ void ANSIParser::process_char(TerminalGrid& grid, char32_t c) {
             } else if (c >= 0x40 && c <= 0x7E) {
                 if (csi_acc_digits_ && csi_params_.size() < kMaxCsiParams) {
                     csi_params_.push_back(csi_acc_);
+                    csi_sub_.push_back(csi_next_sub_);
                 }
                 process_csi_sequence(grid, static_cast<char>(c));
                 state_ = STATE_NORMAL;
@@ -1359,11 +1382,9 @@ static int query_private_mode(const TerminalGrid& grid, int ps) {
 }
 
 // State of an ANSI (non-private) mode.
-static int query_ansi_mode(int ps) {
+static int query_ansi_mode(const TerminalGrid& grid, int ps) {
     switch (ps) {
-        // IRM. sink always replaces rather than inserts, and has no way to
-        // change that, so the reset state is permanent.
-        case 4:  return kModePermanentlyReset;
+        case 4:  return grid.is_insert_mode() ? kModeSet : kModeReset; // IRM
         // LNM, likewise: a bare LF never implies a carriage return here.
         case 20: return kModePermanentlyReset;
         default: return kModeNotRecognised;
@@ -1442,6 +1463,7 @@ void ANSIParser::process_csi_sequence(TerminalGrid& grid, char command) {
     switch (command) {
         case 'm': { // Select Graphic Rendition (SGR)
             uint8_t attrs = grid.get_current_attrs();
+            uint8_t style = grid.get_current_style();
             // Applies bold-as-bright: a base-palette (30-37) foreground gets
             // its bright variant while bold is on, regardless of whether the
             // color or the bold arrived first in the parameter list.
@@ -1454,17 +1476,71 @@ void ANSIParser::process_csi_sequence(TerminalGrid& grid, char command) {
             auto reset_all = [&]() {
                 grid.set_current_fg_default();
                 grid.set_current_bg(grid.get_default_bg());
+                grid.set_current_underline_color_default();
                 attrs = 0;
+                style = 0;
                 fg_base_index_ = -1;
+            };
+            auto set_underline = [&](int kind) {
+                // 0 off, 1 single, 2 double, 3 curly, 4 dotted, 5 dashed
+                style &= ~kStyleUnderlineMask;
+                if (kind <= 0 || kind > 5) {
+                    attrs &= ~ATTR_UNDERLINE;
+                } else {
+                    attrs |= ATTR_UNDERLINE;
+                    if (kind > 1) style |= static_cast<uint8_t>(kind);
+                }
             };
 
             if (csi_params_.empty()) {
                 reset_all();
                 grid.set_current_attrs(attrs);
+                grid.set_current_style(style);
                 break;
             }
 
-            for (size_t i = 0; i < csi_params_.size(); ++i) {
+            const size_t n = csi_params_.size();
+            auto is_sub = [&](size_t k) { return k < csi_sub_.size() && csi_sub_[k]; };
+
+            // 38, 48 and 58 at index i: a colour, as 5;N or 2;R;G;B after
+            // semicolons, or :5:N, :2:R:G:B or :2:CS:R:G:B after colons.
+            // Returns false for a form it can't read. `i` is left on the
+            // last parameter the colour used.
+            enum ColorKind { kNone, kIndexed, kRgb };
+            auto read_color = [&](size_t& i, int& index, int& r, int& g, int& b) -> ColorKind {
+                if (is_sub(i + 1)) {
+                    size_t j = i + 1;
+                    while (j < n && is_sub(j)) ++j;
+                    const size_t len = j - (i + 1);
+                    const int* v = &csi_params_[i + 1];
+                    ColorKind kind = kNone;
+                    if (v[0] == 5 && len >= 2) {
+                        index = v[1]; kind = kIndexed;
+                    } else if (v[0] == 2 && len >= 5) { // with the colour space id
+                        r = v[2]; g = v[3]; b = v[4]; kind = kRgb;
+                    } else if (v[0] == 2 && len == 4) {
+                        r = v[1]; g = v[2]; b = v[3]; kind = kRgb;
+                    }
+                    i = j - 1;
+                    return kind;
+                }
+                if (i + 4 < n && csi_params_[i + 1] == 2) {
+                    r = csi_params_[i + 2]; g = csi_params_[i + 3]; b = csi_params_[i + 4];
+                    i += 4;
+                    return kRgb;
+                }
+                if (i + 2 < n && csi_params_[i + 1] == 5) {
+                    index = csi_params_[i + 2];
+                    i += 2;
+                    return kIndexed;
+                }
+                // Not enough parameters to make a colour: the rest of the
+                // sequence would be read as more SGR codes, so stop here.
+                i = n;
+                return kNone;
+            };
+
+            for (size_t i = 0; i < n; ++i) {
                 int param = csi_params_[i];
                 if (param == 0) {
                     reset_all();
@@ -1475,10 +1551,17 @@ void ANSIParser::process_csi_sequence(TerminalGrid& grid, char command) {
                     attrs |= ATTR_DIM;
                 } else if (param == 3) {
                     attrs |= ATTR_ITALIC;
-                } else if (param == 4 || param == 21) { // 21: double underline
-                    attrs |= ATTR_UNDERLINE;
+                } else if (param == 4) {
+                    // 4:N picks the kind of underline (neovim and helix
+                    // draw diagnostics with 4:3, curly). It used to be read
+                    // as 4;N, so 4:3 was underline plus italic.
+                    set_underline(is_sub(i + 1) ? csi_params_[i + 1] : 1);
+                } else if (param == 21) {
+                    set_underline(2); // double underline
                 } else if (param == 7) {
                     attrs |= ATTR_REVERSE;
+                } else if (param == 8) {
+                    style |= kStyleConceal;
                 } else if (param == 9) {
                     attrs |= ATTR_STRIKETHROUGH;
                 } else if (param == 22) { // normal intensity
@@ -1487,9 +1570,11 @@ void ANSIParser::process_csi_sequence(TerminalGrid& grid, char command) {
                 } else if (param == 23) {
                     attrs &= ~ATTR_ITALIC;
                 } else if (param == 24) {
-                    attrs &= ~ATTR_UNDERLINE;
+                    set_underline(0);
                 } else if (param == 27) {
                     attrs &= ~ATTR_REVERSE;
+                } else if (param == 28) {
+                    style &= ~kStyleConceal;
                 } else if (param == 29) {
                     attrs &= ~ATTR_STRIKETHROUGH;
                 } else if (param >= 30 && param <= 37) {
@@ -1505,23 +1590,27 @@ void ANSIParser::process_csi_sequence(TerminalGrid& grid, char command) {
                     grid.set_current_fg_index(param - 90 + 8);
                 } else if (param >= 100 && param <= 107) {
                     grid.set_current_bg_index(param - 100 + 8);
-                } else if (param == 38 || param == 48) {
+                } else if (param == 38 || param == 48 || param == 58) {
+                    // Extended colour: 24-bit or the 256-colour palette, for
+                    // the text (38), its background (48) or its underline
+                    // (58). Before 58 was read its parameters fell through
+                    // as SGR codes of their own: 58;5;1 was bold.
+                    int index = 0, r = 0, g = 0, b = 0;
+                    const ColorKind kind = read_color(i, index, r, g, b);
+                    if (kind == kNone) continue;
                     if (param == 38) fg_base_index_ = -1;
-                    // Extended color: 38/48;2;R;G;B (24-bit truecolor) or
-                    // 38/48;5;N (256-color indexed palette)
-                    bool is_fg = (param == 38);
-                    if (i + 4 < csi_params_.size() && csi_params_[i + 1] == 2) {
-                        float r = std::clamp(csi_params_[i + 2], 0, 255) / 255.0f;
-                        float g = std::clamp(csi_params_[i + 3], 0, 255) / 255.0f;
-                        float b = std::clamp(csi_params_[i + 4], 0, 255) / 255.0f;
-                        if (is_fg) grid.set_current_fg({r, g, b, 1.0f});
-                        else       grid.set_current_bg({r, g, b, 1.0f});
-                        i += 4;
-                    } else if (i + 2 < csi_params_.size() && csi_params_[i + 1] == 5) {
-                        const int index = std::clamp(csi_params_[i + 2], 0, 255);
-                        if (is_fg) grid.set_current_fg_index(index);
-                        else       grid.set_current_bg_index(index);
-                        i += 2;
+                    if (kind == kRgb) {
+                        const SDL_FColor c = {std::clamp(r, 0, 255) / 255.0f,
+                                              std::clamp(g, 0, 255) / 255.0f,
+                                              std::clamp(b, 0, 255) / 255.0f, 1.0f};
+                        if (param == 38)      grid.set_current_fg(c);
+                        else if (param == 48) grid.set_current_bg(c);
+                        else                  grid.set_current_underline_color(pack_color(c));
+                    } else {
+                        index = std::clamp(index, 0, 255);
+                        if (param == 38)      grid.set_current_fg_index(index);
+                        else if (param == 48) grid.set_current_bg_index(index);
+                        else                  grid.set_current_underline_color_index(index);
                     }
                 } else if (param == 39) {
                     // Default foreground color
@@ -1530,9 +1619,15 @@ void ANSIParser::process_csi_sequence(TerminalGrid& grid, char command) {
                 } else if (param == 49) {
                     // Default background color
                     grid.set_current_bg(grid.get_default_bg());
+                } else if (param == 59) {
+                    grid.set_current_underline_color_default();
                 }
+                // Subparameters belong to the code before them; any it
+                // didn't use are skipped, not read as codes of their own.
+                while (i + 1 < n && is_sub(i + 1)) ++i;
             }
             grid.set_current_attrs(attrs);
+            grid.set_current_style(style);
             break;
         }
         case 'G': { // Cursor Horizontal Absolute (CHA)
@@ -1635,7 +1730,7 @@ void ANSIParser::process_csi_sequence(TerminalGrid& grid, char command) {
             if (csi_intermediate_ == '$') { // DECRQM -- Request Mode
                 int ps = get_param(0, 0);
                 bool priv = is_private_mode();
-                int state = priv ? query_private_mode(grid, ps) : query_ansi_mode(ps);
+                int state = priv ? query_private_mode(grid, ps) : query_ansi_mode(grid, ps);
                 std::string reply = "\x1b[";
                 if (priv) reply += '?';
                 reply += std::to_string(ps);
@@ -1761,8 +1856,14 @@ void ANSIParser::process_csi_sequence(TerminalGrid& grid, char command) {
         }
         case 'h':   // Set Mode (SM / DECSET)
         case 'l': { // Reset Mode (RM / DECRST)
-            if (!is_private_mode()) break;
             bool set = (command == 'h');
+            if (!is_private_mode()) {
+                // ANSI modes. IRM is the only one with anything behind it.
+                for (int mode : csi_params_) {
+                    if (mode == 4) grid.set_insert_mode(set);
+                }
+                break;
+            }
             // Apps commonly gang modes into one sequence (CSI ?1002;1006h),
             // so every parameter gets applied, not just the first.
             for (int mode : csi_params_) {

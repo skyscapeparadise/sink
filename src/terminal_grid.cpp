@@ -474,8 +474,22 @@ void TerminalGrid::soft_reset() {
     current_bg_ = default_bg_;
     current_bg_packed_ = pack_color(current_bg_);
     current_attrs_ = 0;
+    current_style_ = 0;
+    current_underline_color_ = 0;
     current_hyperlink_id_ = 0;
+    insert_mode_ = false;
     blank_row_valid_ = false;
+}
+
+void TerminalGrid::set_current_underline_color(PackedColor c) {
+    const uint32_t key = (uint32_t(c.r) << 24) | (uint32_t(c.g) << 16) | (uint32_t(c.b) << 8) | c.a;
+    auto it = underline_color_ids_.find(key);
+    if (it != underline_color_ids_.end()) { current_underline_color_ = it->second; return; }
+    if (underline_colors_.size() >= 0xFFFF) { current_underline_color_ = 0; return; } // full
+    underline_colors_.push_back(c);
+    const uint16_t id = static_cast<uint16_t>(underline_colors_.size());
+    underline_color_ids_.emplace(key, id);
+    current_underline_color_ = id;
 }
 
 void TerminalGrid::reset_tab_stops() {
@@ -541,6 +555,8 @@ int TerminalGrid::write_run(const char* ascii, int n) {
     // Callers gate on is_wrap_pending(); a pending wrap goes through
     // write_character() so that logic is not duplicated here.
     if (n <= 0 || cols_ <= 0 || rows_ <= 0) return 0;
+    // Insert mode shifts the line per character; write_character does that.
+    if (insert_mode_) return 0;
     if (cursor_row_ < 0 || cursor_row_ >= rows_ ||
         cursor_col_ < 0 || cursor_col_ >= cols_) {
         return 0;
@@ -553,11 +569,13 @@ int TerminalGrid::write_run(const char* ascii, int n) {
     const PackedColor fg = current_fg_packed_;
     const PackedColor bg = current_bg_packed_;
     const uint8_t attrs = current_attrs_;
+    const uint8_t style = current_style_;
+    const uint16_t ul = current_underline_color_;
     const uint32_t link = current_hyperlink_id_;
     for (int k = 0; k < n; ++k) {
         row[cursor_col_ + k] = {
             static_cast<char32_t>(static_cast<unsigned char>(ascii[k])),
-            fg, bg, attrs, link
+            fg, bg, attrs, style, ul, link
         };
     }
 
@@ -754,16 +772,20 @@ void TerminalGrid::write_character(char32_t codepoint) {
         wrap_pending_ = false;
     }
 
+    if (insert_mode_) insert_character(width);  // clears no wrap: none is pending here
+
     if (cursor_col_ >= 0 && cursor_col_ < cols_ && cursor_row_ >= 0 && cursor_row_ < rows_) {
         Cell* row = row_data(cursor_row_);
         row[cursor_col_] =
-            { codepoint, current_fg_packed_, current_bg_packed_, current_attrs_, current_hyperlink_id_ };
+            { codepoint, current_fg_packed_, current_bg_packed_, current_attrs_,
+              current_style_, current_underline_color_, current_hyperlink_id_ };
         // The trailing half carries the same style so the background reads as
         // one block, but no codepoint: the lead cell draws across both.
         if (width == 2 && cursor_col_ + 1 < cols_) {
             row[cursor_col_ + 1] = {
                 0, current_fg_packed_, current_bg_packed_,
                 static_cast<uint8_t>(current_attrs_ | ATTR_WIDE_CONT),
+                current_style_, current_underline_color_,
                 current_hyperlink_id_
             };
         }
@@ -1171,6 +1193,9 @@ void TerminalGrid::full_reset() {
     current_bg_ = default_bg_;
     current_bg_packed_ = pack_color(current_bg_);
     current_attrs_ = 0;
+    current_style_ = 0;
+    current_underline_color_ = 0;
+    insert_mode_ = false;
     current_hyperlink_id_ = 0;
     blank_row_valid_ = false;
 
@@ -2119,7 +2144,10 @@ void TerminalGrid::render(SDL_Renderer* renderer, const FontManager& font_manage
                                                  (cell.attrs & ATTR_BOLD) != 0,
                                                  (cell.attrs & ATTR_ITALIC) != 0);
                 }
-                if (glyph && glyph->src_rect.w > 0.0f && glyph->src_rect.h > 0.0f) {
+                // Concealed text (SGR 8) keeps its cell, background and
+                // decorations; only the glyph goes.
+                const bool concealed = (cell.style & kStyleConceal) != 0;
+                if (glyph && !concealed && glyph->src_rect.w > 0.0f && glyph->src_rect.h > 0.0f) {
                     // Only *unstyled* ASCII glyphs live in the static atlas
                     // (FontManager::build_atlas only ever rasterizes the
                     // regular face). Bold/italic ASCII -- and everything
@@ -2221,12 +2249,14 @@ void TerminalGrid::render(SDL_Renderer* renderer, const FontManager& font_manage
             bool has_underline = (cell.attrs & ATTR_UNDERLINE) || cell.hyperlink_id != 0;
             if (has_underline || (cell.attrs & ATTR_STRIKETHROUGH)) {
                 float thickness = std::max(1.0f * display_scale, cell_h * 0.06f);
-                auto push_line = [&](float ly) {
+                // A band `thickness` tall from (xa, ya) to (xb, yb): flat for
+                // a straight line, slanted for a piece of the curly one.
+                auto push_band = [&](float xa, float ya, float xb, float yb, const SDL_FColor& color) {
                     int base_idx = static_cast<int>(bg_vertices_.size());
-                    bg_vertices_.push_back({ {x0, ly}, cell_fg, {0.0f, 0.0f} });
-                    bg_vertices_.push_back({ {x1, ly}, cell_fg, {0.0f, 0.0f} });
-                    bg_vertices_.push_back({ {x0, ly + thickness}, cell_fg, {0.0f, 0.0f} });
-                    bg_vertices_.push_back({ {x1, ly + thickness}, cell_fg, {0.0f, 0.0f} });
+                    bg_vertices_.push_back({ {xa, ya}, color, {0.0f, 0.0f} });
+                    bg_vertices_.push_back({ {xb, yb}, color, {0.0f, 0.0f} });
+                    bg_vertices_.push_back({ {xa, ya + thickness}, color, {0.0f, 0.0f} });
+                    bg_vertices_.push_back({ {xb, yb + thickness}, color, {0.0f, 0.0f} });
                     bg_indices_.push_back(base_idx + 0);
                     bg_indices_.push_back(base_idx + 1);
                     bg_indices_.push_back(base_idx + 2);
@@ -2234,8 +2264,61 @@ void TerminalGrid::render(SDL_Renderer* renderer, const FontManager& font_manage
                     bg_indices_.push_back(base_idx + 1);
                     bg_indices_.push_back(base_idx + 3);
                 };
-                if (has_underline) push_line(y0 + cell_h * 0.88f);
-                if (cell.attrs & ATTR_STRIKETHROUGH) push_line(y0 + cell_h * 0.52f);
+                auto push_line = [&](float ly, const SDL_FColor& color) {
+                    push_band(x0, ly, x1, ly, color);
+                };
+                if (has_underline) {
+                    // SGR 58 gives the underline its own colour; otherwise
+                    // it's the text's.
+                    SDL_FColor ul_color = cell_fg;
+                    underline_color_of(cell, ul_color);
+                    const uint8_t kind = (cell.attrs & ATTR_UNDERLINE)
+                                             ? (cell.style & kStyleUnderlineMask) : UL_SINGLE;
+                    const float base = y0 + cell_h * 0.88f;
+                    const float cell_bottom = y0 + cell_h - thickness;
+                    switch (kind) {
+                        case UL_DOUBLE: {
+                            float lower = std::min(base + thickness, cell_bottom);
+                            push_line(lower - 2.0f * thickness, ul_color);
+                            push_line(lower, ul_color);
+                            break;
+                        }
+                        case UL_CURLY: {
+                            // One full wave per cell, so neighbours join up:
+                            // every cell starts and ends at the midline.
+                            float amp = std::max(thickness, cell_h * 0.045f);
+                            float mid = std::min(base, cell_bottom - amp);
+                            constexpr int kSegments = 8;
+                            float seg_w = (x1 - x0) / kSegments;
+                            for (int k = 0; k < kSegments; ++k) {
+                                float a0 = 6.2831853f * k / kSegments;
+                                float a1 = 6.2831853f * (k + 1) / kSegments;
+                                push_band(x0 + seg_w * k, mid - amp * std::sin(a0),
+                                          x0 + seg_w * (k + 1), mid - amp * std::sin(a1), ul_color);
+                            }
+                            break;
+                        }
+                        case UL_DOTTED: {
+                            // Square dots on a grid fixed to the pane, so the
+                            // spacing doesn't restart at each cell.
+                            float pitch = thickness * 2.0f;
+                            float x = std::ceil((x0 - start_x) / pitch) * pitch + start_x;
+                            for (; x + thickness <= x1 + 0.01f; x += pitch) {
+                                push_band(x, base, x + thickness, base, ul_color);
+                            }
+                            break;
+                        }
+                        case UL_DASHED: {
+                            float w = x1 - x0;
+                            push_band(x0 + w * 0.2f, base, x0 + w * 0.8f, base, ul_color);
+                            break;
+                        }
+                        default:
+                            push_line(base, ul_color);
+                            break;
+                    }
+                }
+                if (cell.attrs & ATTR_STRIKETHROUGH) push_line(y0 + cell_h * 0.52f, cell_fg);
             }
         }
     }
