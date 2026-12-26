@@ -200,10 +200,19 @@ static void test_preset_management() {
     CHECK(config::active_preset(store.config()) == "mine");
     CHECK(store.config().edits.empty());
     CHECK(config::resolve_preset(store.config(), "mine").crt);
+    CHECK(config::resolve_preset(store.config(), "mine").improve_contrast);  // the pool's own, kept
     CHECK(store.save_as_preset("mine") == "mine 2");
     store.set_global("preset", config::Value(mine));
     store.set_preset("pool", "crt", config::Value(true));  // built-ins can't be edited
     CHECK(!config::resolve_preset(store.config(), "pool").crt);
+
+    // Turned off on top of the pool, it stays off in a preset made from that.
+    store.set_global("preset", config::Value(std::string("pool")));
+    store.set_edit("improve_contrast", config::Value(false));
+    const std::string plain = store.save_as_preset("plain");
+    CHECK(!config::resolve_preset(store.config(), plain).improve_contrast);
+    CHECK(store.remove_preset(plain));
+    store.set_global("preset", config::Value(mine));
 
     CHECK(!store.rename_preset("pool", "retro"));
     CHECK(!store.rename_preset(mine, "mine 2"));  // taken

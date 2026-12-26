@@ -51,7 +51,12 @@ static void test_empty_file_is_all_defaults() {
     CHECK(p.exposure == 0.7);
     CHECK(p.ligatures && p.title_bar && p.typing_animation);
     CHECK(!p.crt && !p.hdr_text);
-    CHECK(!p.improve_contrast && p.minimum_contrast == 1.0);
+    CHECK(p.improve_contrast && p.minimum_contrast == 1.0);
+    // The pool preset's own: other presets start without it.
+    config::Config other = read_ok("preset = \"mine\"\n[presets.mine]\ncrt = true\n");
+    CHECK(!config::resolve_active(other).improve_contrast);
+    // And it can be turned off on top of the pool.
+    CHECK(!config::resolve_active(read_ok("[edits]\nimprove_contrast = false\n")).improve_contrast);
 }
 
 static void test_reads_v1() {

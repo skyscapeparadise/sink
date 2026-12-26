@@ -195,10 +195,10 @@ const KeyInfo* find_key(Scope scope, const std::string& path) {
 }
 
 const std::vector<BuiltinPreset>& builtin_presets() {
-    // pool is the registry defaults exactly; later built-ins (one per bundled
-    // background) list what makes them different.
+    // What each has that isn't the registry's default. The pool's water is
+    // bright and always moving, and dark blues and greys get lost in it.
     static const std::vector<BuiltinPreset> b = {
-        { "pool", {} },
+        { "pool", { { "improve_contrast", Value(true) } } },
     };
     return b;
 }

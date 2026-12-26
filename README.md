@@ -145,13 +145,13 @@ a preset can set:
 | `crt` | `false` | scanlines, curvature and glow |
 | `hdr_text` | `false` | text brighter than SDR white on HDR displays |
 | `ligatures` | `true` | draws `->`, `!=` and friends as single symbols |
-| `improve_contrast` | `false` | easier reading over a busy background: a soft shadow behind text, and brighter versions of the theme's hardest colors to make out |
+| `improve_contrast` | `false` | easier reading over a busy background: a soft shadow behind text, and brighter versions of the theme's hardest colors to make out. on in the built-in `pool` preset |
 | `minimum_contrast` | `1` | the least contrast text can have with what's behind it, 1 (off) to 7. `4.5` is the usual bar for reading |
 | `title_bar` | `true` | the translucent title bar |
 | `typing_animation` | `true` | output types itself onto the screen |
 | `theme` | `"sink"` | the color theme (see below) |
 
-if text gets lost in the water (fish and `ls` use a lot of dark blues and greys), turn on **improve contrast** in settings. **minimum contrast**, next to it, goes further: it lightens any text that's still too close to the background, whatever program it came from. low settings are subtle, high ones wash colors out toward white.
+if text gets lost in the water (fish and `ls` use a lot of dark blues and greys), turn on **improve contrast** in settings. it's already on in the `pool` preset. **minimum contrast**, next to it, goes further: it lightens any text that's still too close to the background, whatever program it came from. low settings are subtle, high ones wash colors out toward white.
 
 themes color your text, cursor, selection, and the 16 colors programs pick from. sink ships with its own (`sink`) plus `tokyo night`, `catppuccin mocha`, `dracula`, `gruvbox dark`, `nord`, `rose pine`, `solarized dark`, and the light ones: `catppuccin latte`, `solarized light`, `rose pine dawn`, `gruvbox light`. switching themes recolors what's already on screen too. tweak any color of a theme in the preset's `colors` table:
 
