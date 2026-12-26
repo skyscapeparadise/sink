@@ -1,0 +1,14 @@
+#!/bin/sh
+# What the AppImage starts. It only has something to do on a system without
+# libva (hardware video decoding): FFmpeg links it, so sink wouldn't start.
+# The system's is always used when there is one, since it's the one that
+# matches the system's graphics drivers; the copy in fallback/ lets sink run
+# without, decoding video on the CPU. sink takes the variables set here and by
+# the AppImage out again before it opens a shell (src/appimage.hpp).
+here="$(dirname "$(readlink -f "$0")")"
+export APPDIR="$here"
+if ! "$here/usr/bin/sink" --version > /dev/null 2>&1; then
+    LD_LIBRARY_PATH="$here/usr/lib/sink/fallback${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LD_LIBRARY_PATH
+fi
+exec "$here/usr/bin/sink" "$@"

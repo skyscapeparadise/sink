@@ -99,6 +99,8 @@ cd "${SRC_DIR}"
 # with xlib -- and those two are on every desktop distro under the same names.
 # NVIDIA's own CUDA/NVDEC and VDPAU are [autodetect] like xlib and forced off,
 # so what the build machine happens to have installed can't change the result.
+# So are bzip2, lzma and iconv: nothing here needs them, and bzip2's library
+# goes by a different name on Fedora, where one linked to it wouldn't load.
 #
 # Note the bitstream filters: h264/hevc_mp4toannexb and extract_extradata are
 # what let the VideoToolbox hwaccel path work on MP4-contained H.264/HEVC.
@@ -110,7 +112,8 @@ if [ "${SINK_HOST}" = macos ]; then
     HW_API=VIDEOTOOLBOX HW_NAME=VideoToolbox HW_CHECK="H264 HEVC PRORES"
 else
     HW_ARGS=(--enable-vaapi --disable-vdpau --disable-ffnvcodec --disable-nvdec
-             --disable-cuvid --disable-cuda-llvm --disable-vulkan --disable-libdrm)
+             --disable-cuvid --disable-cuda-llvm --disable-vulkan --disable-libdrm
+             --disable-bzlib --disable-lzma --disable-iconv)
     HWACCELS="h264_vaapi,hevc_vaapi,vp9_vaapi,av1_vaapi"
     HW_API=VAAPI HW_NAME=VAAPI HW_CHECK="H264 HEVC VP9 AV1"
 fi
@@ -171,7 +174,7 @@ sha256: ${FFMPEG_SHA256}
 Built by vendor/build_ffmpeg.sh; see that script for the exact configure line.
 These libraries are dynamically linked, so they can be replaced with a
 modified build by substituting the shared libraries sink ships with them
-(sink.app/Contents/Frameworks/ on macOS, usr/lib/ in the AppImage).
+(sink.app/Contents/Frameworks/ on macOS, usr/lib/sink/ in the AppImage).
 EOF
 
 echo "${STAMP_VALUE}" > "${STAMP}"

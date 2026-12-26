@@ -16,6 +16,8 @@ grab the latest `.dmg` from [releases](https://github.com/skyscapeparadise/sink/
 
 you'll need **macOS 26 or later** on a Mac with **Apple silicon**.
 
+on **linux**, grab the `.AppImage` from the same place, make it executable (`chmod +x sink_linux_*.AppImage`), and run it. it needs an x86_64 machine with a Vulkan driver, on anything as new as Ubuntu 22.04, Debian 12 or Fedora 36, with Wayland or X11. on Arch and friends, it's `rainsink` in the AUR.
+
 sink is still in beta, so you might hit a rough edge here and there. if you do, [open an issue](https://github.com/skyscapeparadise/sink/issues) and let me know!
 
 ## what's in the water
@@ -306,6 +308,8 @@ brew install cmake pkg-config sdl3 freetype
 
 the first build downloads and builds the libraries sink uses (SDL3, SDL3_image, SDL3_ttf, FreeType, HarfBuzz, libpng, an LGPL-only FFmpeg, and the glslang and SPIRV-Cross shader compilers), so it takes a little while. after that, `./build/sink` runs it, and `./releases/package.sh` wraps it up into `sink.app`.
 
+on linux you'll need cmake, ninja, nasm and the Wayland and X11 headers, and then it's the same `./build.sh`. `./releases/linux/build.sh` makes the AppImage and the AUR package.
+
 to run the tests:
 
 ```sh
@@ -323,6 +327,6 @@ the integration tests drive real shells (and tmux, if you have it installed), an
 
 ## license
 
-**sink** is free software released under the [GNU Lesser General Public License v2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.en.html) or later. the libraries it bundles (FFmpeg, SDL3, SDL3_image, SDL3_ttf, FreeType, HarfBuzz, libpng, glslang, and SPIRV-Cross) keep their own licenses, and so do its fonts, Monaspace Neon and Mona Sans (both under the SIL Open Font License). copies of all of them ship inside the app.
+**sink** is free software released under the [GNU Lesser General Public License v2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.en.html) or later. the libraries it bundles (FFmpeg, SDL3, SDL3_image, SDL3_ttf, FreeType, HarfBuzz, libpng, glslang, SPIRV-Cross, and lcms2 on linux) keep their own licenses, and so do its fonts, Monaspace Neon and Mona Sans (both under the SIL Open Font License). copies of all of them ship inside the app.
 
 Copyright © 2026 Rain Multimedia LLC

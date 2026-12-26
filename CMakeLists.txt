@@ -458,6 +458,66 @@ if(NOT APPLE)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/demo/splash.dat
                 $<TARGET_FILE_DIR:sink>/resources/demo)
 endif()
+
+# Linux installs the usual way, for the AppImage and the rainsink package
+# alike (releases/linux/): the libraries built in vendor/ in lib/sink, where
+# only sink looks, and resources in share/sink (platform_linux.cpp). macOS and
+# Windows are put together by releases/package.sh and releases/windows.
+if(NOT APPLE AND NOT WIN32)
+    set_target_properties(sink PROPERTIES INSTALL_RPATH "$ORIGIN/../lib/sink")
+    install(TARGETS sink RUNTIME DESTINATION bin)
+
+    # Each under the name programs ask for it by: the file itself, not the
+    # symlinks around it.
+    foreach(lib sdl3/lib/libSDL3 sdl3_image/lib/libSDL3_image textstack/lib/libSDL3_ttf
+                textstack/lib/libfreetype textstack/lib/libharfbuzz textstack/lib/libpng16
+                ffmpeg/lib/libavcodec ffmpeg/lib/libavformat ffmpeg/lib/libavutil ffmpeg/lib/libswscale)
+        file(GLOB name "${CMAKE_CURRENT_SOURCE_DIR}/vendor/${lib}.so.*")
+        list(FILTER name INCLUDE REGEX "\\.so\\.[0-9]+$")
+        if(NOT name)
+            set(name "${CMAKE_CURRENT_SOURCE_DIR}/vendor/${lib}.so")  # HarfBuzz's has no number
+        endif()
+        file(REAL_PATH "${name}" real)
+        get_filename_component(name "${name}" NAME)
+        install(PROGRAMS "${real}" DESTINATION lib/sink RENAME "${name}")
+    endforeach()
+
+    install(FILES ${SINK_RESOURCE_FILES} DESTINATION share/sink)
+    install(FILES demo/splash.dat DESTINATION share/sink/demo)
+    install(FILES linux/com.rainmultimedia.sink.desktop DESTINATION share/applications)
+    install(FILES linux/com.rainmultimedia.sink.metainfo.xml DESTINATION share/metainfo)
+    foreach(size 16 24 32 48 64 128 256)
+        install(FILES linux/icons/${size}.png DESTINATION share/icons/hicolor/${size}x${size}/apps
+                RENAME com.rainmultimedia.sink.png)
+    endforeach()
+
+    # sink's licence, and every bundled library's and font's, under the names
+    # the macOS app uses (releases/package.sh). A missing one stops the
+    # install: shipping a library without the licence text it requires isn't
+    # allowed.
+    foreach(pair
+            "LICENSE|LICENSE.txt"
+            "vendor/ffmpeg/COPYING.LGPLv2.1|FFmpeg-COPYING.LGPLv2.1"
+            "vendor/ffmpeg/README.sink|FFmpeg-README.txt"
+            "vendor/textstack/COPYING|HarfBuzz-COPYING"
+            "vendor/textstack/LICENSE.txt|SDL3_ttf-LICENSE.txt"
+            "vendor/sdl3_image/LICENSE.txt|SDL3_image-LICENSE.txt"
+            "vendor/sdl3/LICENSE.txt|SDL3-LICENSE.txt"
+            "vendor/textstack/FreeType-LICENSE.txt|FreeType-LICENSE.txt"
+            "vendor/textstack/libpng-LICENSE|libpng-LICENSE"
+            "vendor/shaderc/glslang-LICENSE.txt|glslang-LICENSE.txt"
+            "vendor/shaderc/SPIRV-Cross-LICENSE|SPIRV-Cross-LICENSE"
+            "vendor/lcms2/LICENSE|lcms2-LICENSE"
+            "vendor/tomlplusplus/LICENSE|tomlplusplus-LICENSE"
+            "fonts/MonaspaceNeon-OFL.txt|MonaspaceNeon-OFL.txt"
+            "fonts/MonaSans-OFL.txt|MonaSans-OFL.txt"
+            "themes/LICENSES.txt|Themes-LICENSES.txt")
+        string(REPLACE "|" ";" pair "${pair}")
+        list(GET pair 0 from)
+        list(GET pair 1 to)
+        install(FILES "${from}" DESTINATION share/sink/licenses RENAME "${to}")
+    endforeach()
+endif()
 endif() # SINK_HAVE_FFMPEG
 
 # Parser/grid unit tests: no window or PTY, so only the sources the grid

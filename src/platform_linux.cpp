@@ -7,9 +7,8 @@
 // beside the binary in a build, or in share/sink in an install or the
 // AppImage. Frosted glass asks the desktop for a blur (blur_linux.cpp), and
 // printing goes through the desktop's print dialog (print_linux.cpp). The
-// menus are to come (sink's own, behind the title bar's ☰) and the Dock badge
-// has no Linux counterpart; tabs and the title bar are main.cpp's and
-// title_bar.cpp's.
+// Dock badge has no Linux counterpart; tabs, the title bar and its ☰ menu are
+// main.cpp's and title_bar.cpp's.
 
 #include "macos_menu.h"
 #include "print_linux.hpp"

@@ -1,0 +1,52 @@
+# Made by releases/linux/build.sh in sink's repository, from PKGBUILD.in there.
+pkgname=rainsink
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='An HDR video terminal for underwater programming'
+arch=('x86_64')
+url='https://github.com/skyscapeparadise/sink'
+license=('LGPL-2.1-or-later')
+depends=('glibc' 'libgcc' 'libstdc++' 'zlib' 'libva' 'dbus' 'fontconfig' 'hicolor-icon-theme'
+         'libxkbcommon' 'vulkan-icd-loader' 'wayland' 'libx11' 'libxext' 'libxcursor'
+         'libxi' 'libxrandr' 'libxfixes' 'libxss')
+optdepends=('xdg-desktop-portal: printing, and opening files'
+            'pango: printing'
+            'cairo: printing')
+makedepends=('git' 'cmake' 'ninja' 'nasm' 'python' 'libdrm' 'libpipewire' 'libpulse' 'alsa-lib'
+             'wayland-protocols' 'libdecor' 'mesa' 'libxtst' 'vulkan-headers')
+checkdepends=('bash' 'zsh')
+# sink's own versions of these are part of it (lib/sink): some are patched, and
+# FFmpeg is only the decoders it plays. Their build scripts pin and check them.
+# (makepkg's warning about $srcdir is FFmpeg keeping its own configure line.)
+options=('!lto')
+source=("sink::git+$url.git#tag=@TAG@"
+@SOURCES@)
+sha256sums=('SKIP'
+@SUMS@)
+noextract=(@TARBALLS@)
+
+prepare() {
+    # Where the build scripts look before downloading.
+    mkdir -p sink/vendor/.cache
+    cp -L "${noextract[@]}" sink/vendor/.cache/
+}
+
+build() {
+    cd sink
+    local lib
+    for lib in ffmpeg sdl3 sdl3_image text_stack shader_compiler lcms2; do
+        "./vendor/build_$lib.sh"
+    done
+    cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+    cmake --build build-release
+}
+
+check() {
+    ctest --test-dir sink/build-release -LE integration --output-on-failure
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install sink/build-release
+    install -d "$pkgdir/usr/share/licenses"
+    ln -s /usr/share/sink/licenses "$pkgdir/usr/share/licenses/$pkgname"
+}

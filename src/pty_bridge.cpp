@@ -1,4 +1,5 @@
 #include "pty_bridge.hpp"
+#include "appimage.hpp"
 #include "private_files.hpp"
 #include "shell_integration.hpp"
 #include <iostream>
@@ -51,6 +52,7 @@ std::string own_executable() {
     char real[PATH_MAX];
     return realpath(buf, real) ? std::string(real) : std::string(buf);
 #else
+    if (!appimage::path().empty()) return appimage::path();
     char buf[PATH_MAX];
     ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
     return n > 0 ? std::string(buf, static_cast<size_t>(n)) : std::string();

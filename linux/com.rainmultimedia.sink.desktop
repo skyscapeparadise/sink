@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=sink
+GenericName=Terminal
+Comment=An HDR video terminal for underwater programming
+Exec=sink
+Icon=com.rainmultimedia.sink
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=shell;prompt;command;commandline;console;
+StartupNotify=true
+StartupWMClass=com.rainmultimedia.sink

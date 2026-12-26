@@ -240,6 +240,31 @@ Done:
       counts characters without fish's indent. The end-to-end tests run fish
       (`--shell fish`, every scenario: blocks, history, wide characters,
       resizes, a real autosuggestion), and its own syntax where it differs.
+- [x] **Packaging** (`releases/linux/build.sh`, the counterpart of
+      `releases/windows/build.ps1`): checks the tree, builds everything,
+      tests, stages, and writes the AppImage, its `.zsync` and the AUR files
+      to `releases/out/<version>/`.
+    - `cmake --install` lays sink out for both packages: `bin/sink`, the
+      vendored libraries in `lib/sink`, resources and licences in
+      `share/sink`, and the desktop file, icons and AppStream metadata.
+    - The build runs in Ubuntu 22.04's base image, entered with `unshare`
+      (no Docker, no root), so sink runs with glibc 2.35 and later. The C++
+      library is linked in, as sink needs a newer one than that system's.
+      The script fails if anything needs a newer glibc, or a library that's
+      neither in the package nor on every system.
+    - FFmpeg needs libva, which has to be the system's own to match its
+      drivers. `AppRun` turns to a bundled copy only when there isn't one.
+    - What an AppImage puts in the environment (`APPDIR`, `ARGV0`...) is
+      taken out before a shell starts (`src/appimage.hpp`), and the
+      `sinkview` stub runs the `.AppImage` itself, not its mount, which is
+      gone when sink quits.
+    - Updates: the AppImage names this repository's latest release, for
+      AppImageUpdate, AppImageLauncher and Gear Lever; both the `.AppImage`
+      and the `.zsync` have to be uploaded to it. Sparkle and WinSparkle
+      don't apply, and AUR users update through their package manager.
+    - The AUR's `rainsink` builds from the release's tag, with the vendored
+      sources listed from the pins in `vendor/build_*.sh`
+      (`make_pkgbuild.py`, `PKGBUILD.in`).
 
 Next, roughly in order:
 
@@ -265,13 +290,7 @@ Next, roughly in order:
     back out. Wants a look by eye on KDE and a display with real headroom,
     and an HDR video (none in the repository; sink's FFmpeg can't encode
     one).
-7. **Packaging:** the AppImage (with AppImageUpdate/zsync for updates, in
-    place of Sparkle) and the `rainsink` PKGBUILD for the AUR. Sparkle and
-    WinSparkle don't apply; AUR users update through their package manager.
-    Both ship the license texts `releases/package.sh` copies, plus lcms2's
-    (MIT, `vendor/lcms2/LICENSE`), which only Linux bundles; the README's
-    list of bundled libraries wants lcms2 then too.
-8. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
+7. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
 
 ## Open problems
 

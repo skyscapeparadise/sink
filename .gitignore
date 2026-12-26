@@ -38,6 +38,8 @@ releases/*
 # the signing account from the environment. Its output, releases/out, stays
 # out.
 !releases/windows/
+# Nor do the Linux ones.
+!releases/linux/
 
 # Rust build artifacts (bench/vte_bench)
 bench/vte_bench/target/

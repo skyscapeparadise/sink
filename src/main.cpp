@@ -36,6 +36,7 @@
 #include "hue_shift.hpp"
 #include "crt_shader.hpp"
 #include "sinkview.hpp"
+#include "appimage.hpp"
 #include "picture.hpp"
 
 #include "macos_menu.h"  // platform_win.cpp on Windows, platform_linux.cpp on Linux
@@ -2386,6 +2387,9 @@ static void run_binding(AppState* state, TerminalWindow* tw, const keybindings::
 
 // SDL3 Application initialization entry point
 SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
+#if defined(__linux__)
+    appimage::leave();
+#endif
     // Before SDL starts, so `sink --show-config` opens no window and never
     // touches sink.toml.
     if (std::optional<int> code = run_command_line(argc, argv)) {

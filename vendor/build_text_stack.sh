@@ -369,7 +369,13 @@ int main(int argc, char **argv) {
     return 0;
 }
 EOF
-"${CC:-cc}" "${BUILD_DIR}/loadchk.c" -o "${BUILD_DIR}/loadchk" -Wl,-rpath,"${SDL3_PREFIX}/lib" -ldl
+# On Linux an rpath isn't searched for a library's own dependencies, so the
+# check links SDL3 itself, as sink does; SDL3_ttf then finds it loaded.
+LOADCHK_LIBS=(-ldl)
+if [ "$(uname -s)" = Linux ]; then
+    LOADCHK_LIBS=(-Wl,--no-as-needed -L"${SDL3_PREFIX}/lib" -lSDL3 -ldl)
+fi
+"${CC:-cc}" "${BUILD_DIR}/loadchk.c" -o "${BUILD_DIR}/loadchk" -Wl,-rpath,"${SDL3_PREFIX}/lib" "${LOADCHK_LIBS[@]}"
 if ! "${BUILD_DIR}/loadchk" "${TTF_LIB}"; then
     echo "ERROR: vendored SDL3_ttf cannot be loaded. Refusing to continue."
     exit 1
