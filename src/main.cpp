@@ -39,6 +39,7 @@
 #include "hlg_video.hpp"
 #include "crt_shader.hpp"
 #include "sinkview.hpp"
+#include "primary_paste_linux.hpp"
 #include "appimage.hpp"
 #include "picture.hpp"
 
@@ -3076,11 +3077,12 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
             }
 #endif
 #if defined(__linux__)
-            // A middle click in a pane pastes the primary selection, as in
-            // every Linux terminal. (When the program in the pane has asked
-            // for the mouse, the click went to it above instead.)
+            // A middle click in a pane pastes the primary selection, where the
+            // desktop's own terminals do (primary_paste_linux.hpp). (When the
+            // program in the pane has asked for the mouse, the click went to
+            // it above instead.)
             if (event->button.button == SDL_BUTTON_MIDDLE && event->button.y >= get_top_offset_pts(target_tw)) {
-                if (SDL_HasPrimarySelectionText()) {
+                if (SDL_HasPrimarySelectionText() && primary_paste::enabled()) {
                     if (char* text = SDL_GetPrimarySelectionText()) {
                         paste_into_pane(target_tw->fpane(), text);
                         SDL_free(text);

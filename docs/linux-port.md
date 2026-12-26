@@ -163,8 +163,11 @@ Done:
       "on windows"; it wants Linux added when Linux ships.
 - [x] Primary selection: selecting with the mouse sets it, and a middle click
       in a pane pastes it (unless the program there has asked for the mouse,
-      which then gets the click, or Shift is held, as for any click). The
-      clipboard proper is SDL's, on Wayland and X11 alike.
+      which then gets the click, or Shift is held, as for any click). On
+      GNOME the paste follows its `gtk-enable-primary-paste` setting, off by
+      default since GNOME 50; elsewhere it's always on, as in Konsole and
+      Alacritty (`primary_paste_linux.cpp`). Selecting never touches the
+      clipboard proper, which is SDL's, on Wayland and X11 alike.
 - [x] Pictures (`picture.cpp`): the vendored SDL3_image decodes PNG, JPEG,
       GIF (its first frame) and BMP. The EXIF orientation (JPEG's APP1,
       PNG's `eXIf`) and the colour profile (JPEG's APP2, PNG's `iCCP`) are

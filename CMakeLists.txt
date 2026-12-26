@@ -397,9 +397,10 @@ elseif(WIN32)
 else()
     # The same interface again, for Linux (docs/linux-port.md).
     list(APPEND SOURCES src/platform_linux.cpp src/win_frame_linux.cpp src/blur_linux.cpp src/print_linux.cpp
+        src/primary_paste_linux.cpp
         src/title_bar.cpp)
     # libdbus's headers only: the library itself is opened at run time
-    # (print_linux.cpp), so a system without it still runs sink.
+    # (print_linux.cpp, primary_paste_linux.cpp), so a system without it still runs sink.
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(SINK_DBUS REQUIRED dbus-1)
 endif()
