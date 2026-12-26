@@ -658,6 +658,7 @@ const GlyphInfo* FontManager::get_glyph(SDL_Renderer* renderer, char32_t codepoi
     };
     info.advance = actual_advance;
     info.is_color = is_color;
+    info.in_dynamic_atlas = true;
 
     // Cache it
     dynamic_glyph_cache_[style][codepoint] = info;
@@ -754,6 +755,7 @@ const GlyphInfo* FontManager::get_cluster_glyph(SDL_Renderer* renderer, const st
     info.advance = static_cast<float>(w);
     // Colour faces are the emoji ones, and their glyphs must not be tinted.
     info.is_color = (font == emoji_font_);
+    info.in_dynamic_atlas = true;
 
     dynamic_x_ += w + 4;
     dynamic_row_h_ = std::max(dynamic_row_h_, h);
@@ -878,6 +880,7 @@ const GlyphInfo* FontManager::get_ligature_glyph(SDL_Renderer* renderer, char32_
     };
     info.advance = actual_advance;
     info.is_color = false;
+    info.in_dynamic_atlas = true;
 
     ligature_glyph_cache_[codepoint] = info;
 

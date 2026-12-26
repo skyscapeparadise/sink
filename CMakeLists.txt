@@ -461,7 +461,7 @@ endif()
 endif() # SINK_HAVE_FFMPEG
 
 # Parser/grid unit tests: no window or PTY, so only the sources the grid
-# pulls in (font_manager for the render path's symbols) are needed.
+# pulls in (font_manager, which it draws with) are needed, and title_bar.
 enable_testing()
 add_executable(sink_tests
     tests/test_ansi_parser.cpp
@@ -478,8 +478,11 @@ add_executable(sink_tests
     src/terminal_grid.cpp
     src/terminal_images.cpp
     src/font_manager.cpp
+    src/title_bar.cpp
 )
 target_include_directories(sink_tests PRIVATE src ${CMAKE_BINARY_DIR}/generated)
+# The drawing checks use the bundled fonts, so they don't depend on the system's.
+target_compile_definitions(sink_tests PRIVATE SINK_TEST_FONTS="${CMAKE_SOURCE_DIR}/fonts")
 if(APPLE)
     target_link_libraries(sink_tests PRIVATE "-framework CoreFoundation" "-framework CoreGraphics" "-framework ImageIO")
 endif()

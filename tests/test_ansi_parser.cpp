@@ -1,6 +1,6 @@
-// Unit tests for ANSIParser + TerminalGrid. No window, renderer, or PTY is
-// created: byte sequences are fed straight into the parser and the resulting
-// grid state is asserted on. Run via `ctest --test-dir build` or ./build/sink_tests.
+// Unit tests for ANSIParser + TerminalGrid. No window or PTY is created: byte
+// sequences are fed straight into the parser and the resulting grid state is
+// asserted on; test_glyph_atlases draws, into a surface in memory. Run via `ctest --test-dir build` or ./build/sink_tests.
 #include "pty_bridge.hpp"
 #include "ansi_parser.hpp"
 #include "prompt_editing.hpp"
@@ -8,6 +8,7 @@
 #include "shell_integration.hpp"
 #include "terminal_grid.hpp"
 #include "terminal_images.hpp"
+#include "title_bar.hpp"
 #include "sinkview.hpp"
 #include "picture.hpp"
 #include "sync_output.hpp"
@@ -3363,6 +3364,73 @@ static void test_picture_decoding() {
     CHECK(!picture::looks_like_picture("image"));
 }
 
+// Glyphs live in two textures, the ASCII atlas and the one filled as other
+// characters turn up; each has to be drawn from the one it is in.
+static void test_glyph_atlases() {
+    SDL_Surface* surf = SDL_CreateSurface(900, 200, SDL_PIXELFORMAT_RGBA32);
+    SDL_Renderer* r = surf ? SDL_CreateSoftwareRenderer(surf) : nullptr;
+    CHECK(r != nullptr);
+    if (!r) { SDL_DestroySurface(surf); return; }
+    // How bright an area is, summed over its pixels.
+    auto ink = [&](int x0, int y0, int x1, int y1) {
+        SDL_FlushRenderer(r);
+        long sum = 0;
+        for (int y = y0; y < y1; ++y) {
+            for (int x = x0; x < x1; ++x) {
+                Uint8 red = 0, green = 0, blue = 0, alpha = 0;
+                SDL_ReadSurfacePixel(surf, x, y, &red, &green, &blue, &alpha);
+                sum += red + green + blue;
+            }
+        }
+        return sum;
+    };
+    auto clear = [&] {
+        SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
+        SDL_RenderClear(r);
+    };
+    {
+        // A character no font has is blank, not a piece of another glyph.
+        // The italics fill the second texture, so there is something there
+        // to be drawn by mistake.
+        FontManager font;
+        CHECK(font.initialize() && font.load_font(r, SINK_TEST_FONTS "/MonaspaceNeon-Regular.otf", 24.0f));
+        TerminalGrid g; g.resize(40, 3);
+        g.set_default_bg({ 0, 0, 0, 1 });
+        ANSIParser p;
+        feed(p, g, "\x1b[?25l\x1b[0;3mABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklm\x1b[0m\r\n"
+                   "\xf4\x8f\xbc\x80\r\n" "x");  // U+10FF00, private use
+        clear();
+        g.render(r, font, 0, 0, 1.0f);
+        const int h = static_cast<int>(font.get_cell_height());
+        CHECK(ink(0, 0, 900, h - 4) > 0);
+        CHECK(ink(0, h + 4, 900, 2 * h - 4) == 0);
+        CHECK(ink(0, 2 * h, 900, 3 * h) > 0);
+        font.cleanup();
+    }
+    {
+        // Tab titles beyond ASCII: an accented letter is its letter and a
+        // bit more, not whatever sits at its place in the ASCII texture.
+        FontManager font;
+        CHECK(font.initialize() && font.load_font(r, SINK_TEST_FONTS "/MonaSans-VariableFont.ttf", 24.0f));
+        auto title_ink = [&](const std::string& title) {
+            title_bar::Model m;
+            m.tab_titles = { title };
+            m.width = 450; m.height = 40;
+            clear();
+            title_bar::draw(r, font, m, title_bar::layout(m), 2.0f, -1, -1);
+            return ink(0, 0, 900, 80);
+        };
+        const long empty = title_ink("");
+        const long plain = title_ink("eeee") - empty;
+        const long accented = title_ink("\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9") - empty;
+        CHECK(plain > 0);
+        CHECK(accented > plain && accented < plain * 3 / 2);
+        font.cleanup();
+    }
+    SDL_DestroyRenderer(r);
+    SDL_DestroySurface(surf);
+}
+
 int main() {
     test_plain_text();
     test_crlf_and_scroll();
@@ -3457,6 +3525,7 @@ int main() {
     test_shell_integration_install();
     test_shell_integration_plan();
     test_line_length_report();
+    test_glyph_atlases();
 
     std::printf("%d checks, %d failed\n", checks_run, checks_failed);
     return checks_failed == 0 ? 0 : 1;

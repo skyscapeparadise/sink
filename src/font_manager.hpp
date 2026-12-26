@@ -13,6 +13,10 @@ struct GlyphInfo {
     SDL_FRect src_rect;  // Location of the glyph on the atlas texture
     float advance;       // Horizontal spacing
     bool is_color = false; // True if this is a color emoji (no foreground tint)
+    // Which texture src_rect is in: get_dynamic_atlas_texture(), or
+    // get_atlas_texture(). Not to be guessed from the character: one no font
+    // has comes back as the ASCII atlas's space.
+    bool in_dynamic_atlas = false;
 };
 
 class FontManager {

@@ -132,9 +132,20 @@ std::u32string decode(const std::string& s) {
     return out;
 }
 
+// How much to scale a glyph to fit the line: only emoji need it, whose fonts
+// may come in one size, far bigger than the text.
+float fit(const FontManager& font, const GlyphInfo& g) {
+    const float line = font.get_cell_height();
+    return g.is_color && g.src_rect.h > line ? line / g.src_rect.h : 1.0f;
+}
+
+float advance_of(const FontManager& font, const GlyphInfo& g) {
+    return std::max(g.advance, g.src_rect.w) * fit(font, g);
+}
+
 float advance_of(SDL_Renderer* r, FontManager& font, char32_t cp) {
     const GlyphInfo* g = font.get_glyph(r, cp);
-    return g ? std::max(g->advance, g->src_rect.w) : 0.0f;
+    return g ? advance_of(font, *g) : 0.0f;
 }
 
 // Draws `text` from (x, y) in pixels, cut short with an ellipsis to fit
@@ -145,8 +156,10 @@ void draw_text(SDL_Renderer* r, FontManager& font, const std::string& text, floa
     float w = 0.0f;
     for (char32_t cp : cps) w += advance_of(r, font, cp);
     if (w > max_w) {
-        // An ellipsis, or three dots in a font without one.
-        const std::u32string ellipsis = font.get_glyph(r, U'…') ? U"…" : U"...";
+        // An ellipsis, or three dots in a font without one (which gives the
+        // ASCII atlas's space for it).
+        const GlyphInfo* dots = font.get_glyph(r, U'…');
+        const std::u32string ellipsis = dots && dots->in_dynamic_atlas ? U"…" : U"...";
         float ell = 0.0f;
         for (char32_t cp : ellipsis) ell += advance_of(r, font, cp);
         while (!cps.empty() && w + ell > max_w) { w -= advance_of(r, font, cps.back()); cps.pop_back(); }
@@ -156,15 +169,16 @@ void draw_text(SDL_Renderer* r, FontManager& font, const std::string& text, floa
     for (char32_t cp : cps) {
         const GlyphInfo* g = font.get_glyph(r, cp);
         if (!g) continue;
-        SDL_Texture* atlas = font.get_atlas_texture();
+        SDL_Texture* atlas = g->in_dynamic_atlas ? font.get_dynamic_atlas_texture() : font.get_atlas_texture();
         if (!atlas) return;
-        SDL_SetTextureColorModFloat(atlas, c.r, c.g, c.b);
+        if (!g->is_color) SDL_SetTextureColorModFloat(atlas, c.r, c.g, c.b);
         SDL_SetTextureAlphaModFloat(atlas, c.a);
-        const SDL_FRect dst = { x, y, g->src_rect.w, g->src_rect.h };
+        const float k = fit(font, *g);
+        const SDL_FRect dst = { x, y, g->src_rect.w * k, g->src_rect.h * k };
         SDL_RenderTexture(r, atlas, &g->src_rect, &dst);
         SDL_SetTextureColorModFloat(atlas, 1, 1, 1);
         SDL_SetTextureAlphaModFloat(atlas, 1);
-        x += std::max(g->advance, g->src_rect.w);
+        x += advance_of(font, *g);
     }
 }
 
@@ -208,6 +222,7 @@ Hit hit(const Layout& l, float x, float y, int* tab) {
 
 void draw(SDL_Renderer* r, FontManager& font, const Model& m, const Layout& l,
           float s, float mx, float my) {
+    font.begin_frame(r);  // the strip's font is its own, so nothing else does
     const float text_alpha = m.focused ? 1.0f : 0.6f;
     const float t = std::max(1.0f, std::round(s));  // a 1pt stroke, in whole pixels
 

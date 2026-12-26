@@ -2158,19 +2158,13 @@ void TerminalGrid::render(SDL_Renderer* renderer, const FontManager& font_manage
                 // decorations; only the glyph goes.
                 const bool concealed = (cell.style & kStyleConceal) != 0;
                 if (glyph && !concealed && glyph->src_rect.w > 0.0f && glyph->src_rect.h > 0.0f) {
-                    // Only *unstyled* ASCII glyphs live in the static atlas
-                    // (FontManager::build_atlas only ever rasterizes the
-                    // regular face). Bold/italic ASCII -- and everything
-                    // non-ASCII, any style -- comes from the dynamic atlas;
                     // src_rect is coordinates *within whichever texture the
                     // glyph actually landed in*, so getting this wrong means
-                    // sampling the static atlas at dynamic-atlas coordinates
-                    // (or vice versa) -- i.e. reading whatever unrelated
-                    // glyph happens to sit there, not a missing/blank glyph.
-                    bool is_ascii_regular = !is_cluster_cell &&
-                                            render_cp >= 32 && render_cp <= 126 &&
-                                            !(cell.attrs & (ATTR_BOLD | ATTR_ITALIC));
-                    bool is_dynamic = !is_ascii_regular;
+                    // reading whatever unrelated glyph happens to sit there.
+                    // The glyph says which: working it out from the character
+                    // and its style missed the blank that stands in for a
+                    // character no font has, which is in the static atlas.
+                    const bool is_dynamic = glyph->in_dynamic_atlas;
                     float tex_w = is_dynamic ? dyn_atlas_w : atlas_w;
                     float tex_h = is_dynamic ? dyn_atlas_h : atlas_h;
 
