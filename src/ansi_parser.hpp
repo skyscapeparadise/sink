@@ -11,7 +11,8 @@ enum ParserState {
     STATE_CSI,
     STATE_STR,      // OSC/DCS/APC/PM/SOS payload: consumed and discarded until a terminator
     STATE_STR_ESC,  // saw ESC while inside a string sequence; next byte decides if it's ST ('\')
-    STATE_CHARSET   // saw ESC ( / ) / * / + ; next byte designates a character set
+    STATE_CHARSET,  // saw ESC ( / ) / * / + ; next byte designates a character set
+    STATE_ESC_INTERMEDIATE // ESC with some other intermediate (ESC # 8, ESC % G): skip to its final byte
 };
 
 class ANSIParser {
@@ -36,6 +37,10 @@ private:
     size_t parse_impl(TerminalGrid& grid, const char* data, size_t size);
     ParserState state_ = STATE_NORMAL;
     std::vector<int> csi_params_;
+    // Parallel to csi_params_: whether each one followed a ':' rather than a
+    // ';', i.e. is a subparameter of the one before (SGR 4:3, 38:2::r:g:b).
+    std::vector<bool> csi_sub_;
+    bool csi_next_sub_ = false;
     // Cap on parameters kept from one CSI sequence. xterm's own limit is in
     // the same range; anything beyond this is malformed or hostile, and
     // storing it without bound is a memory-exhaustion hole.

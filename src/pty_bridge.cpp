@@ -247,6 +247,10 @@ bool PTYBridge::spawn(int cols, int rows, const std::string& cwd, int cell_px_w,
         // around known quirks -- and with it unset sink was lumped in with
         // whatever they assume for an unknown terminal.
         setenv("TERM_PROGRAM", "sink", 1);
+        // 24-bit colour. xterm-256color's terminfo can't say so, and the
+        // programs that use it (neovim, helix, bat, delta, micro) look here;
+        // without it they fall back to the nearest of 256 colours.
+        setenv("COLORTERM", "truecolor", 1);
         setenv("TERM_PROGRAM_VERSION", SINK_VERSION, 1);
 
         // [shell.env], then what the integration needs on top (it already
