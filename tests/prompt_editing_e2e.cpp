@@ -413,12 +413,20 @@ public:
     // Waiting a fixed time was not enough on a busy machine: zsh's prompt
     // can arrive in two parts, its end-of-output marker and then the prompt.
     // A full-screen app, which draws no prompt, just waits out the limit.
+    //
+    // The prompt has to be on a later line than Enter was pressed on: the one
+    // just used is still under the cursor until the shell answers, and taking
+    // it for the next had the next command typed while this one ran, its
+    // first characters echoed into this one's output.
     void enter() {
+        auto cursor_line = [&] { return static_cast<int>(grid_.get_scrollback_size()) + grid_.get_cursor_row(); };
+        const int entered_on = cursor_line();
         key("\r");
         static const char* kPrompts[] = { "ps1> ", "dquote> ", "> " };
         auto until = Clock::now() + std::chrono::milliseconds(1500);
         while (Clock::now() < until) {
             pump(5);
+            if (cursor_line() <= entered_on) continue;
             std::string row = row_text(grid_.get_cursor_row());
             bool at_prompt = false;
             for (const char* p : kPrompts) {
@@ -439,6 +447,10 @@ public:
     void up()        { key(grid_.is_app_cursor_keys() ? "\x1bOA" : "\x1b[A"); }
     void ctrl(char c) { key(std::string(1, static_cast<char>(c & 0x1F))); }
     void paste(const std::string& text) {
+        // Shells turn bracketed paste on just after drawing the prompt. A
+        // paste in between, sooner than anyone could, is run line by line.
+        auto until = Clock::now() + std::chrono::milliseconds(1000);
+        while (!grid_.is_bracketed_paste_active() && Clock::now() < until) pump(5);
         grid_.note_user_edit();
         if (grid_.is_bracketed_paste_active()) {
             write_all("\x1b[200~" + text + "\x1b[201~");
