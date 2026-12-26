@@ -16,7 +16,7 @@ grab the latest `.dmg` from [releases](https://github.com/skyscapeparadise/sink/
 
 you'll need **macOS 26 or later** on a Mac with **Apple silicon**.
 
-on **linux**, grab the `.AppImage` from the same place, make it executable (`chmod +x sink_linux_*.AppImage`), and run it. it needs an x86_64 machine with a Vulkan driver, on anything as new as Ubuntu 22.04, Debian 12 or Fedora 36, with Wayland or X11. on Arch and friends, it's `rainsink` in the AUR.
+on **linux**, grab the `.AppImage` from the same place, make it executable (`chmod +x sink_linux_*.AppImage`), and run it. it needs an x86_64 machine with a Vulkan driver, on anything as new as Ubuntu 22.04, Debian 12 or Fedora 36, with Wayland or X11.
 
 sink is still in beta, so you might hit a rough edge here and there. if you do, [open an issue](https://github.com/skyscapeparadise/sink/issues) and let me know!
 

@@ -290,7 +290,10 @@ Next, roughly in order:
     back out. Wants a look by eye on KDE and a display with real headroom,
     and an HDR video (none in the repository; sink's FFmpeg can't encode
     one).
-7. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
+7. **Publishing to the AUR:** not until sink is installed and working from
+   the package on Kady's machine, and the GitHub release with Linux in it is
+   out. The README gets its line about `rainsink` then.
+8. **CI:** an `ubuntu-24.04` job beside the macOS and Windows ones.
 
 ## Open problems
 
