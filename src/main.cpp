@@ -3150,27 +3150,12 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
                     target_tw->fpane().mouse_down_row = row;
                     target_tw->fpane().lock()->start_selection(col, row);
                 } else if (clicks == 2) {
-                    // Double click: select word
-                    std::string selected_text;
-                    {
-                        auto g = target_tw->fpane().lock();
-                        g->select_word_at(col, row);
-                        selected_text = g->get_selected_text();
-                    }
-                    if (!selected_text.empty()) {
-                        SDL_SetClipboardText(selected_text.c_str());
-                    }
+                    // A double click selects the word and a triple click the
+                    // line. Neither copies: only Copy and Cut do that, so
+                    // selecting never replaces what's on the clipboard.
+                    target_tw->fpane().lock()->select_word_at(col, row);
                 } else if (clicks == 3) {
-                    // Triple click: select line
-                    std::string selected_text;
-                    {
-                        auto g = target_tw->fpane().lock();
-                        g->select_line_at(row);
-                        selected_text = g->get_selected_text();
-                    }
-                    if (!selected_text.empty()) {
-                        SDL_SetClipboardText(selected_text.c_str());
-                    }
+                    target_tw->fpane().lock()->select_line_at(row);
                 }
             }
         }

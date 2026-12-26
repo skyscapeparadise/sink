@@ -488,6 +488,39 @@ static void test_wide_character_copy() {
     CHECK(sel.find("x\xe4\xbd\xa0y") != std::string::npos);
 }
 
+// Copied lines end at their text. Every line but the last once came with
+// spaces out to the window's edge. Spaces that are really there stay: inside
+// a line, on a painted background, and where a long line wraps.
+static void test_copy_trims_line_ends() {
+    {
+        TerminalGrid g; g.resize(20, 4);
+        ANSIParser p;
+        feed(p, g, "one\r\n  two  2\r\n\r\nfour");
+        g.start_selection(0, 0);
+        g.update_selection(19, 3);
+        g.end_selection();
+        CHECK(g.get_selected_text() == "one\n  two  2\n\nfour");
+    }
+    {
+        TerminalGrid g; g.resize(10, 4);
+        ANSIParser p;
+        feed(p, g, "\x1b[44mbar  \x1b[0m\r\nend");
+        g.start_selection(0, 0);
+        g.update_selection(9, 1);
+        g.end_selection();
+        CHECK(g.get_selected_text() == "bar  \nend");
+    }
+    {
+        TerminalGrid g; g.resize(6, 4);
+        ANSIParser p;
+        feed(p, g, "abcd  efgh");  // wraps after the two spaces
+        g.start_selection(0, 0);
+        g.update_selection(5, 1);
+        g.end_selection();
+        CHECK(g.get_selected_text() == "abcd  efgh");
+    }
+}
+
 // What Print takes when nothing is selected: every row's text. A scrolling
 // fix once dropped the characters and left only the newlines, so printing
 // gave blank pages.
@@ -3550,6 +3583,7 @@ int main() {
     test_wide_characters();
     test_wide_character_wrap();
     test_wide_character_copy();
+    test_copy_trims_line_ends();
     test_all_text();
     test_error_flash_trigger();
     test_scroll_ring_wraparound();

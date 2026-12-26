@@ -2876,9 +2876,10 @@ std::string TerminalGrid::get_selected_text() const {
         }
         
         if (!row_cells.empty()) {
-            // Strip trailing spaces on last row if it has a hard newline
+            // A row that ends in a hard newline ends at its text: the blank
+            // cells after it aren't part of the line.
             int limit_col = ec;
-            if (!is_wrapped && r == r1) {
+            if (!is_wrapped) {
                 while (limit_col >= sc && row_cells[limit_col].codepoint == 32 && row_cells[limit_col].bg.a == 0) {
                     limit_col--;
                 }
