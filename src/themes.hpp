@@ -30,6 +30,11 @@ struct Theme {
 const std::vector<Theme>& all();
 std::vector<std::string> names();
 
+// A theme's palette with the colors that are hardest to read over a video or
+// picture brightened (darkened, for a light theme), for improve_contrast. For
+// text on the window's background only; see ColorScheme::text_palette.
+std::vector<Rgb> readable_palette(const Theme& theme);
+
 // The theme with this name (regardless of case), or nullptr.
 const Theme* find(const std::string& name);
 

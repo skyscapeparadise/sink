@@ -120,6 +120,15 @@ const std::vector<KeyInfo>& keys() {
           "Draw text brighter than SDR white on HDR displays." },
         { "ligatures", Scope::Preset, KeyType::Bool, true, 0, 0, {},
           "Draw pairs like -> and != as single symbols." },
+        { "improve_contrast", Scope::Preset, KeyType::Bool, false, 0, 0, {},
+          "Make text easier to read over a busy background: a soft shadow "
+          "behind it, and brighter versions of the theme's hardest colors to "
+          "make out." },
+        { "minimum_contrast", Scope::Preset, KeyType::Float, 1.0, 1, 7, {},
+          "The least contrast text may have with what's behind it, as a ratio: "
+          "4.5 is the usual bar for reading, 1 leaves every color alone. Text "
+          "that falls short is made lighter (darker, in a light theme) until it "
+          "doesn't." },
         { "title_bar", Scope::Preset, KeyType::Bool, true, 0, 0, {},
           "Show the translucent title bar." },
         { "typing_animation", Scope::Preset, KeyType::Bool, true, 0, 0, {},
@@ -741,6 +750,8 @@ PresetValues resolve_values(const std::string& name, std::map<std::string, Value
     r.crt = flag("crt");
     r.hdr_text = flag("hdr_text");
     r.ligatures = flag("ligatures");
+    r.improve_contrast = flag("improve_contrast");
+    r.minimum_contrast = num("minimum_contrast");
     r.title_bar = flag("title_bar");
     r.typing_animation = flag("typing_animation");
     r.theme = str("theme");

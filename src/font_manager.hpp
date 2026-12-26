@@ -1,5 +1,7 @@
 #pragma once
 
+#include "text_glow.hpp"
+
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
 #include <functional>
@@ -118,6 +120,10 @@ public:
     void begin_frame(SDL_Renderer* renderer) const;
     int dynamic_atlas_size() const { return dynamic_atlas_size_; }
 
+    // The shadow improve_contrast draws behind text. Here because its
+    // textures come and go with the renderer, as the atlases do.
+    TextGlow& glow() const { return glow_; }
+
     float get_cell_width() const { return cell_width_; }
     float get_cell_height() const { return cell_height_; }
 
@@ -168,6 +174,7 @@ private:
     TTF_Font* ligature_font_ = nullptr; // same face as font_, ~2x point size
     SDL_Texture* atlas_texture_ = nullptr;
     mutable SDL_Texture* dynamic_atlas_texture_ = nullptr;
+    mutable TextGlow glow_;
     std::unordered_map<char32_t, GlyphInfo> glyph_cache_;
     // One dynamic cache per style, since a bold/italic glyph rasterizes to
     // different pixels than its regular counterpart and both must be able

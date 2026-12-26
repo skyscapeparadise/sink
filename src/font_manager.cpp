@@ -150,6 +150,7 @@ void FontManager::clear_fallbacks() {
 }
 
 void FontManager::cleanup() {
+    glow_.cleanup();
     if (atlas_texture_) {
         SDL_DestroyTexture(atlas_texture_);
         atlas_texture_ = nullptr;
@@ -214,6 +215,7 @@ bool FontManager::load_font(SDL_Renderer* renderer, const std::string& font, flo
         TTF_CloseFont(ligature_font_);
         ligature_font_ = nullptr;
     }
+    glow_.cleanup();
     if (atlas_texture_) {
         SDL_DestroyTexture(atlas_texture_);
         atlas_texture_ = nullptr;

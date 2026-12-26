@@ -282,6 +282,18 @@ struct TerminalWindow {
     std::string background_fit = "stretch";  // video and image: "stretch", "fill" or "fit"
     HueShiftEffect hue_shift;
     CrtShaderEffect crt_shader;
+
+    // Text against the background (improve_contrast, minimum_contrast). The
+    // background's luminance is measured now and then while there's a
+    // minimum, and eased toward, so text doesn't flicker with a video: see
+    // main.cpp's follow_background_luminance.
+    bool improve_contrast = false;
+    float minimum_contrast = 1.0f;
+    float background_luminance = -1.0f;   // -1 until it's been measured
+    float measured_luminance = 0.0f;
+    float measured_exposure = 0.0f;       // what it was measured at
+    Uint64 measured_at = 0;
+    SDL_Texture* measure_texture = nullptr;
     bool animated_typing = true;
 
     // Dissolve state
@@ -415,6 +427,8 @@ struct AppState {
     bool vibrancy_enabled = true;
     bool crt_mode_enabled = false;
     bool ligatures_enabled = true;
+    bool improve_contrast = false;
+    float minimum_contrast = 1.0f;
     std::string video_file;   // background = "video": the video, as a full path
     std::string image_file;   // background = "image": the picture, as a full path
     std::string shader_file;  // background = "shader": the .frag, as a full path

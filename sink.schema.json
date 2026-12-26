@@ -78,6 +78,18 @@
             "type": "boolean",
             "default": true
           },
+          "improve_contrast": {
+            "description": "Make text easier to read over a busy background: a soft shadow behind it, and brighter versions of the theme's hardest colors to make out.",
+            "type": "boolean",
+            "default": false
+          },
+          "minimum_contrast": {
+            "description": "The least contrast text may have with what's behind it, as a ratio: 4.5 is the usual bar for reading, 1 leaves every color alone. Text that falls short is made lighter (darker, in a light theme) until it doesn't. 1 to 7.",
+            "type": "number",
+            "minimum": 1,
+            "maximum": 7,
+            "default": 1
+          },
           "title_bar": {
             "description": "Show the translucent title bar.",
             "type": "boolean",
@@ -292,6 +304,18 @@
           "description": "Draw pairs like -> and != as single symbols.",
           "type": "boolean",
           "default": true
+        },
+        "improve_contrast": {
+          "description": "Make text easier to read over a busy background: a soft shadow behind it, and brighter versions of the theme's hardest colors to make out.",
+          "type": "boolean",
+          "default": false
+        },
+        "minimum_contrast": {
+          "description": "The least contrast text may have with what's behind it, as a ratio: 4.5 is the usual bar for reading, 1 leaves every color alone. Text that falls short is made lighter (darker, in a light theme) until it doesn't. 1 to 7.",
+          "type": "number",
+          "minimum": 1,
+          "maximum": 7,
+          "default": 1
         },
         "title_bar": {
           "description": "Show the translucent title bar.",

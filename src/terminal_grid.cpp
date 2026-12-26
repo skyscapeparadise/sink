@@ -1,4 +1,5 @@
 #include "terminal_grid.hpp"
+#include "contrast.hpp"
 #include "unicode_tables.hpp"
 #include <algorithm>
 #include <cmath>
@@ -1712,6 +1713,7 @@ ColorScheme TerminalGrid::default_scheme() {
             {0.30f, 0.30f, 1.00f, 1.0f},  {1.00f, 0.30f, 1.00f, 1.0f},
             {0.30f, 1.00f, 1.00f, 1.0f},  {1.00f, 1.00f, 1.00f, 1.0f},
         },
+        false, {},
     };
 }
 
@@ -1758,6 +1760,46 @@ void TerminalGrid::reset_palette_color(int index) {
 
 void TerminalGrid::reset_palette() {
     for (int i = 0; i < 256; ++i) palette_[i] = default_palette_color(i);
+}
+
+void TerminalGrid::set_contrast(bool glow, float minimum, float backdrop, bool light_theme) {
+    text_glow_ = glow;
+    if (minimum == min_contrast_ && backdrop == backdrop_luminance_ && light_theme == light_theme_) return;
+    min_contrast_ = minimum;
+    backdrop_luminance_ = backdrop;
+    light_theme_ = light_theme;
+    raised_colors_.assign(minimum > 1.0f ? 256 : 0, {});
+}
+
+// Characters that draw rather than write, whose colors are left alone: block
+// elements make pictures, and powerline's separators have to be the color of
+// the segment beside them.
+static bool draws_shapes(const Cell& cell) {
+    return (cell.codepoint >= 0x2580 && cell.codepoint <= 0x259F) ||
+           (cell.codepoint >= 0xE0B0 && cell.codepoint <= 0xE0D7);
+}
+
+// `fg` as minimum_contrast has it over `bg`, a cell's background as drawn:
+// see-through where there's none, partly for a selection.
+SDL_FColor TerminalGrid::raise_contrast(const SDL_FColor& fg, const SDL_FColor& bg) {
+    const PackedColor f = pack_color(fg), b = pack_color(bg);
+    auto bits = [](const PackedColor& c) {
+        return static_cast<uint32_t>(c.r) << 24 | static_cast<uint32_t>(c.g) << 16 | static_cast<uint32_t>(c.b) << 8 | c.a;
+    };
+    const uint64_t key = (static_cast<uint64_t>(bits(f)) << 32 | bits(b)) + 1;  // 0 is an empty slot
+    RaisedColor& slot = raised_colors_[(key * 0x9E3779B97F4A7C15ull) >> 56];
+    if (slot.key == key) return slot.color;
+
+    const contrast::Color text{ f.r, f.g, f.b };
+    const float behind = contrast::luminance({ b.r, b.g, b.b }) * bg.a + backdrop_luminance_ * (1.0f - bg.a);
+    // Over the background, always the theme's way: a passing cloud shouldn't
+    // turn light text dark. On a color a program painted, whichever works.
+    const contrast::Toward toward = bg.a < 1.0f ? (light_theme_ ? contrast::Toward::Darker : contrast::Toward::Lighter)
+                                                : contrast::direction_on(text, behind, min_contrast_);
+    const contrast::Color c = contrast::raise(text, behind, min_contrast_, toward);
+    slot.key = key;
+    slot.color = { c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, fg.a };
+    return slot.color;
 }
 
 void TerminalGrid::reset_default_fg() { default_fg_ = scheme_.foreground; }
@@ -2034,7 +2076,7 @@ void TerminalGrid::render(SDL_Renderer* renderer, const FontManager& font_manage
             // Resolve SGR attributes into effective colors. Reverse swaps
             // the pair (a transparent bg reverses against near-black so the
             // glyph doesn't vanish); dim darkens the foreground.
-            SDL_FColor cell_fg = color_of(cell.fg);
+            SDL_FColor cell_fg = draws_shapes(cell) ? color_of(cell.fg) : text_color_of(cell);
             SDL_FColor cell_bg = color_of(cell.bg);
             if (cell.attrs & ATTR_REVERSE) {
                 SDL_FColor new_bg = cell_fg;
@@ -2062,6 +2104,8 @@ void TerminalGrid::render(SDL_Renderer* renderer, const FontManager& font_manage
             } else if (search_matched) {
                 bg_color = { 0.00f, 0.90f, 1.00f, 0.45f }; // Translucent Electric Cyan Search Highlight
             }
+
+            if (min_contrast_ > 1.0f && !draws_shapes(cell)) cell_fg = raise_contrast(cell_fg, bg_color);
 
             const bool extends_run = run_base >= 0 && run_end_col == c - 1 && bg_color.r == run_color.r &&
                                      bg_color.g == run_color.g && bg_color.b == run_color.b &&
@@ -2492,6 +2536,19 @@ void TerminalGrid::render(SDL_Renderer* renderer, const FontManager& font_manage
     }
     auto clip_to_cells = [&]() { SDL_SetRenderClipRect(renderer, &cell_clip); };
     auto clip_restore  = [&]() { SDL_SetRenderClipRect(renderer, had_clip ? &prev_clip : nullptr); };
+
+    // The text's shadow. Under the cell backgrounds, so only text that sits
+    // straight on the window's background has one: a program's own painted
+    // areas are left as it painted them.
+    if (text_glow_) {
+        const TextGlow::Batch batches[] = {
+            { atlas, text_vertices_, text_indices_ },
+            { dyn_atlas, dyn_text_vertices_, dyn_text_indices_ },
+        };
+        if (!text_vertices_.empty() || !dyn_text_vertices_.empty()) {
+            font_manager.glow().draw(renderer, batches, 2, cell_clip, cell_h, light_theme_);
+        }
+    }
 
     // 3. Draw Background Color Rectangles
     if (!bg_vertices_.empty()) {

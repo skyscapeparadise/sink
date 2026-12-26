@@ -1,6 +1,9 @@
 #include "themes.hpp"
+#include "contrast.hpp"
 
+#include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <cstdio>
 #include <strings.h>
 
@@ -92,6 +95,35 @@ std::vector<std::string> names() {
     std::vector<std::string> out;
     for (const Theme& t : all()) out.push_back(t.name);
     return out;
+}
+
+std::vector<Rgb> readable_palette(const Theme& theme) {
+    std::vector<Rgb> p(theme.palette, theme.palette + 16);
+    if (std::strcmp(theme.name, "sink") == 0) {
+        // Picked by eye over the pool. The grey is what fish and zsh suggest
+        // in: readable, but still not to be taken for something typed.
+        p[1] = { 0xf2, 0x5c, 0x5c };   // red
+        p[4] = { 0x6f, 0x83, 0xff };   // blue
+        p[5] = { 0xe8, 0x5c, 0xe8 };   // magenta
+        p[8] = { 0x8a, 0x8a, 0x8a };   // bright black
+        p[9] = { 0xff, 0x8a, 0x8a };   // bright red
+        p[12] = { 0x9a, 0xa8, 0xff };  // bright blue
+        p[13] = { 0xff, 0x8a, 0xff };  // bright magenta
+        return p;
+    }
+    // The others move only as far as the same grey does: 3 to 1 against a
+    // background a bit lighter than black, or against a light theme's own.
+    // Black, and a light theme's whites, are left out: text in those is
+    // meant for something painted behind it.
+    const contrast::Color bg{ theme.background.r, theme.background.g, theme.background.b };
+    const float behind = theme.light ? contrast::luminance(bg) : std::max(contrast::luminance(bg), 0.034f);
+    for (int i = 1; i < 16; ++i) {
+        if (theme.light && (i == 7 || i == 15)) continue;
+        const contrast::Color c = contrast::raise({ p[i].r, p[i].g, p[i].b }, behind, 3.0f,
+                                                  theme.light ? contrast::Toward::Darker : contrast::Toward::Lighter);
+        p[i] = { c.r, c.g, c.b };
+    }
+    return p;
 }
 
 const Theme* find(const std::string& name) {

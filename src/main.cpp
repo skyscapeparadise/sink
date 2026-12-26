@@ -34,6 +34,9 @@
 #include "keybindings.hpp"
 #include "kitty_keyboard.hpp"
 #include "hue_shift.hpp"
+#include "contrast.hpp"
+#include "gpu_shader.hpp"
+#include "hlg_video.hpp"
 #include "crt_shader.hpp"
 #include "sinkview.hpp"
 #include "appimage.hpp"
@@ -368,9 +371,12 @@ static ColorScheme scheme_for(const config::PresetValues& p) {
     s.background = color(pick(p.background_color, t->background));
     s.cursor = color(pick(p.cursor, t->cursor));
     s.selection = color(pick(p.selection, t->selection), t->selection_alpha);
+    const std::vector<themes::Rgb> readable = themes::readable_palette(*t);
+    s.has_text_palette = p.improve_contrast;
     for (int i = 0; i < 16; ++i) {
-        s.palette[i] = color(pick(i < static_cast<int>(p.palette.size()) ? p.palette[i] : std::string(),
-                                  t->palette[i]));
+        const std::string own = i < static_cast<int>(p.palette.size()) ? p.palette[i] : std::string();
+        s.palette[i] = color(pick(own, t->palette[i]));
+        s.text_palette[i] = color(pick(own, readable[i]));
     }
     return s;
 }
@@ -530,6 +536,148 @@ static void draw_fitted_background(TerminalWindow* tw, SDL_Texture* tex, int out
         dst_p = &dst;
     }
     tw->hue_shift.draw(tw->renderer, tex, tw->hue_shift_degrees, tw->exposure, tw->crt_mode_enabled, src_p, dst_p, hlg);
+}
+
+static contrast::Color to_contrast_color(const SDL_FColor& c) {
+    const PackedColor p = pack_color(c);
+    return { p.r, p.g, p.b };
+}
+
+// How much of the background's light the glow behind text lets through.
+static constexpr float kGlowLeaves = 0.5f;
+
+// The luminance most of the background is under (three quarters of it), as
+// minimum_contrast needs it: the background drawn again, tiny, and read back.
+// Reading waits for the GPU, so this is done about once a second and only
+// while there's a minimum. False when there's nothing to go by yet.
+static bool measure_background(TerminalWindow* tw, float& luminance) {
+    const float plain = contrast::luminance(to_contrast_color(tw->backdrop_color));
+    switch (tw->backdrop) {
+        case Backdrop::Color:
+            luminance = plain;
+            return true;
+        case Backdrop::Clear:
+        case Backdrop::Frosted:
+            // The desktop is anyone's guess: something middling, tinted.
+            luminance = 0.2f * (1.0f - tw->glass_tint) + plain * tw->glass_tint;
+            return true;
+        default:
+            break;
+    }
+    SDL_Texture* picture = tw->backdrop == Backdrop::Image ? tw->image_texture
+                         : tw->has_video                    ? tw->video_engine.get_texture() : nullptr;
+    const bool shaded = ((tw->backdrop == Backdrop::Gradient || tw->backdrop == Backdrop::Gel) &&
+                         tw->background_shader.is_ready()) ||
+                        (tw->backdrop == Backdrop::Shader && tw->user_shader.is_ready());
+    if (!picture && !shaded) {
+        if (tw->has_video) return false;  // its first frame is on the way
+        luminance = plain * tw->exposure;
+        return true;
+    }
+
+    constexpr int kW = 64, kH = 36;
+    SDL_Renderer* r = tw->renderer;
+    if (!tw->measure_texture) {
+        // The renderer's own colorspace: the shaders write for it.
+        SDL_PropertiesID props = SDL_CreateProperties();
+        const bool linear = tw->hdr_console_enabled;
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER,
+                              linear ? SDL_PIXELFORMAT_RGBA64_FLOAT : SDL_PIXELFORMAT_RGBA32);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER,
+                              linear ? SDL_COLORSPACE_SRGB_LINEAR : SDL_COLORSPACE_SRGB);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_TARGET);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, kW);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, kH);
+        tw->measure_texture = SDL_CreateTextureWithProperties(r, props);
+        SDL_DestroyProperties(props);
+        if (!tw->measure_texture) return false;
+    }
+    SDL_Texture* target = SDL_GetRenderTarget(r);
+    SDL_SetRenderTarget(r, tw->measure_texture);
+    SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
+    SDL_RenderClear(r);
+    if (picture) {
+        // Without the hue shift, which keeps how light things are.
+        SDL_SetRenderColorScale(r, tw->exposure);
+        HlgVideo::render(tw->backdrop == Backdrop::Video ? tw->video_engine.hlg() : nullptr, r, picture, nullptr, nullptr);
+        SDL_SetRenderColorScale(r, 1.0f);
+    } else if (tw->backdrop == Backdrop::Shader) {
+        ShaderBackground::Frame f;
+        f.time = tw->user_shader_time;
+        f.time_delta = 1.0f / 60.0f;
+        f.frame = tw->user_shader_frame;
+        f.exposure = tw->exposure;
+        f.hue_degrees = tw->hue_shift_degrees;
+        tw->user_shader.draw(r, f);
+    } else {
+        BackgroundShader::Params params = tw->backdrop_params;
+        params.exposure = tw->backdrop == Backdrop::Gel ? tw->exposure : 1.0f;
+        params.hue_degrees = tw->backdrop == Backdrop::Gel ? tw->hue_shift_degrees : 0.0f;
+        params.logical_w = 1000.0f;  // a window's worth, so the pattern is the size it's shown at
+        params.logical_h = 560.0f;
+        tw->background_shader.draw(r, params);
+    }
+    const float white = tw->hdr_console_enabled ? gpu_shader::target_sdr_white(r) : 1.0f;
+    SDL_Surface* read = SDL_RenderReadPixels(r, nullptr);
+    SDL_SetRenderTarget(r, target);
+    if (!read) return false;
+
+    std::vector<float> light;
+    light.reserve(kW * kH);
+    if (tw->hdr_console_enabled) {
+        SDL_Surface* f = SDL_ConvertSurface(read, SDL_PIXELFORMAT_RGBA128_FLOAT);
+        for (int y = 0; f && y < f->h; ++y) {
+            const float* p = reinterpret_cast<const float*>(static_cast<const Uint8*>(f->pixels) + y * f->pitch);
+            for (int x = 0; x < f->w; ++x, p += 4) {
+                light.push_back(std::clamp((0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2]) / white, 0.0f, 1.0f));
+            }
+        }
+        SDL_DestroySurface(f);
+    } else {
+        SDL_Surface* c = SDL_ConvertSurface(read, SDL_PIXELFORMAT_RGBA32);
+        for (int y = 0; c && y < c->h; ++y) {
+            const Uint8* p = static_cast<const Uint8*>(c->pixels) + y * c->pitch;
+            for (int x = 0; x < c->w; ++x, p += 4) light.push_back(contrast::luminance({ p[0], p[1], p[2] }));
+        }
+        SDL_DestroySurface(c);
+    }
+    SDL_DestroySurface(read);
+    if (light.empty()) return false;
+    // Text is lost on the side of the background nearest its own.
+    const bool dark_text = contrast::luminance(to_contrast_color(tw->color_scheme.foreground)) <
+                           contrast::luminance(to_contrast_color(tw->color_scheme.background));
+    auto at = light.begin() + static_cast<std::ptrdiff_t>(light.size() * (dark_text ? 1 : 3) / 4);
+    std::nth_element(light.begin(), at, light.end());
+    luminance = *at;
+    return true;
+}
+
+// Keeps tw->background_luminance near the background's, while something needs
+// it: measured once a second (sooner when the exposure is being changed), and
+// moved toward smoothly, so text changes color no faster than the eye forgives.
+static void follow_background_luminance(TerminalWindow* tw, float dt) {
+    if (tw->minimum_contrast <= 1.0f) {
+        tw->background_luminance = -1.0f;
+        tw->measured_at = 0;
+        return;
+    }
+    const Uint64 now = SDL_GetTicks();
+    const Uint64 every = tw->measured_exposure != tw->exposure ? 100 : 1000;
+    if (tw->measured_at == 0 || now - tw->measured_at >= every) {
+        tw->measured_at = now;
+        float l = 0.0f;
+        if (measure_background(tw, l)) {
+            tw->measured_exposure = tw->exposure;
+            tw->measured_luminance = l;
+            if (tw->background_luminance < 0.0f) tw->background_luminance = l;
+        }
+    }
+    if (tw->background_luminance < 0.0f) return;
+    const float to_go = tw->measured_luminance - tw->background_luminance;
+    // Settles rather than creeping, so the grid can keep the colors it has
+    // worked out.
+    if (std::fabs(to_go) < 0.002f) return;
+    tw->background_luminance += to_go * std::min(1.0f, dt * 3.0f);
 }
 
 static SDL_FColor mix_color(const SDL_FColor& a, const SDL_FColor& b, float t) {
@@ -705,6 +853,8 @@ static void save_config(AppState* state) {
     changed_bool("title_bar", state->vibrancy_enabled, saved.title_bar);
     changed_bool("crt", state->crt_mode_enabled, saved.crt);
     changed_bool("ligatures", state->ligatures_enabled, saved.ligatures);
+    changed_bool("improve_contrast", state->improve_contrast, saved.improve_contrast);
+    changed_num("minimum_contrast", state->minimum_contrast, static_cast<float>(saved.minimum_contrast));
     changed_bool("hdr_text", state->hdr_console_enabled, saved.hdr_text);
     changed_str("theme", state->theme_name, saved.theme);
     if (changes.empty()) return;
@@ -741,6 +891,8 @@ static void set_state_from_preset(AppState* state, const config::PresetValues& p
     state->crt_mode_enabled = p.crt;
     state->ligatures_enabled = p.ligatures;
     state->hdr_console_enabled = p.hdr_text;
+    state->improve_contrast = p.improve_contrast;
+    state->minimum_contrast = static_cast<float>(p.minimum_contrast);
 }
 
 // Puts each action's key from [keybindings] on its menu item, so the menus
@@ -1111,6 +1263,9 @@ static TerminalWindow* create_terminal_window(AppState* state, SDL_Window* paren
 
     tw->vibrancy_enabled = vibrancy_enabled;
     tw->crt_mode_enabled = crt_mode_enabled;
+    tw->improve_contrast = preset_override ? preset_override->improve_contrast : state->improve_contrast;
+    tw->minimum_contrast = preset_override ? static_cast<float>(preset_override->minimum_contrast)
+                                           : state->minimum_contrast;
     tw->hdr_console_enabled = hdr_console_enabled;
     tw->fpane().lock()->set_enable_ligatures(ligatures_enabled);
     tw->fpane().lock()->set_max_scrollback(static_cast<size_t>(scrollback_lines));
@@ -1748,6 +1903,8 @@ static RendererRestore release_tab_gpu(AppState* state, TerminalWindow* tw) {
     tw->background_shader.cleanup();
     tw->user_shader.cleanup();
     release_image_background(tw);
+    if (tw->measure_texture) SDL_DestroyTexture(tw->measure_texture);
+    tw->measure_texture = nullptr;
     tw->font_manager.cleanup();
 #if defined(SINK_OWN_TITLE_BAR)
     tw->title_font.cleanup();  // reloaded against the new renderer by render_title_bar
@@ -1959,6 +2116,8 @@ static void apply_preset_to_window(AppState* state, TerminalWindow* tw, const co
     tw->animated_typing = p.typing_animation;
     tw->vibrancy_enabled = p.title_bar;
     tw->crt_mode_enabled = p.crt;
+    tw->improve_contrast = p.improve_contrast;
+    tw->minimum_contrast = static_cast<float>(p.minimum_contrast);
     for (Pane* pane : all_panes(tw)) {
         pane->lock()->set_enable_ligatures(p.ligatures);
         pane->lock()->set_max_scrollback(static_cast<size_t>(state->scrollback_lines));
@@ -2049,6 +2208,8 @@ static void sync_settings_ui_from_state(AppState* state) {
     state->settings_ui.set_vibrancy_enabled(state->vibrancy_enabled);
     state->settings_ui.set_crt_effect_enabled(state->crt_mode_enabled);
     state->settings_ui.set_ligatures_enabled(state->ligatures_enabled);
+    state->settings_ui.set_improve_contrast(state->improve_contrast);
+    state->settings_ui.set_minimum_contrast(state->minimum_contrast);
     state->settings_ui.set_hdr_console_enabled(state->hdr_console_enabled);
     state->settings_ui.set_themes(themes::names(), state->theme_name);
     state->settings_ui.set_shell_integration_enabled(config::global_bool(state->config.config(), "shell.integration"));
@@ -2300,6 +2461,9 @@ static void open_settings_window(AppState* state, TerminalWindow* tw) {
     state->settings_ui.set_broadcasting(state->input_broadcasting);
     state->settings_ui.set_vibrancy_enabled(tw->vibrancy_enabled);
     state->settings_ui.set_crt_effect_enabled(tw->crt_mode_enabled);
+    state->settings_ui.set_ligatures_enabled(state->ligatures_enabled);
+    state->settings_ui.set_improve_contrast(tw->improve_contrast);
+    state->settings_ui.set_minimum_contrast(tw->minimum_contrast);
     state->settings_ui.set_hdr_console_enabled(tw->hdr_console_enabled);
     state->settings_ui.set_themes(themes::names(), state->theme_name);
     state->settings_ui.set_shell_integration_enabled(config::global_bool(state->config.config(), "shell.integration"));
@@ -4636,6 +4800,21 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             save_config(state);
         }
 
+        const bool improve = state->settings_ui.get_improve_contrast();
+        if (state->improve_contrast != improve) {
+            state->improve_contrast = improve;
+            for (auto* tw : state->windows) tw->improve_contrast = improve;
+            save_config(state);
+            apply_look_from_config(state);  // the theme's colors change with it
+        }
+
+        const float least = state->settings_ui.get_minimum_contrast();
+        if (state->minimum_contrast != least) {
+            state->minimum_contrast = least;
+            for (auto* tw : state->windows) tw->minimum_contrast = least;
+            save_config(state);
+        }
+
         // Shell integration lives in [shell], not in a preset, and changes
         // only the shells started from now on.
         bool shell_integration = state->settings_ui.get_shell_integration_enabled();
@@ -4981,6 +5160,16 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             }
         }
 
+        follow_background_luminance(tw, dt);
+        // What text is measured against. The glow darkens the background
+        // around it (lightens it, for dark text), so there's less to make up.
+        const bool light_theme = contrast::luminance(to_contrast_color(tw->color_scheme.foreground)) <
+                                 contrast::luminance(to_contrast_color(tw->color_scheme.background));
+        float behind_text = std::max(0.0f, tw->background_luminance);
+        if (tw->improve_contrast) {
+            behind_text = light_theme ? 1.0f - (1.0f - behind_text) * kGlowLeaves : behind_text * kGlowLeaves;
+        }
+
         // B. Render grid cells. "hdr console" boosts text brightness past
         // 1.0 (true HDR: on an HDR-capable display this comes out brighter
         // than SDR white, not just clamped/clipped to it, since the
@@ -4994,6 +5183,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             Pane& pane = *pane_ptr;
             auto grid_lock = pane.lock();
             pane.lock()->set_enable_ligatures(state->ligatures_enabled);
+            pane.lock()->set_contrast(tw->improve_contrast, tw->minimum_contrast, behind_text, light_theme);
             float start_x = (pane.rect.x + state->padding) * tw->display_scale;
             float start_y = (pane.rect.y + state->padding) * tw->display_scale;
 

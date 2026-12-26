@@ -51,6 +51,7 @@ static void test_empty_file_is_all_defaults() {
     CHECK(p.exposure == 0.7);
     CHECK(p.ligatures && p.title_bar && p.typing_animation);
     CHECK(!p.crt && !p.hdr_text);
+    CHECK(!p.improve_contrast && p.minimum_contrast == 1.0);
 }
 
 static void test_reads_v1() {

@@ -119,6 +119,8 @@ struct PresetValues {
     bool crt = false;
     bool hdr_text = false;
     bool ligatures = true;
+    bool improve_contrast = false;
+    double minimum_contrast = 1;
     bool title_bar = true;
     bool typing_animation = true;
     std::string theme;         // a bundled theme's name, as the theme spells it

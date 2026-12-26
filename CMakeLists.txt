@@ -539,6 +539,7 @@ add_executable(sink_tests
     src/terminal_images.cpp
     src/font_manager.cpp
     src/title_bar.cpp
+    src/themes.cpp
 )
 target_include_directories(sink_tests PRIVATE src ${CMAKE_BINARY_DIR}/generated)
 # The drawing checks use the bundled fonts, so they don't depend on the system's.

@@ -428,6 +428,36 @@ void SettingsUI::set_glass_roughness(float roughness) {
     }
 }
 
+// The slider runs from off to 7, in tenths. Below 1.05 is off: every color
+// has a contrast of at least 1 with every other.
+static constexpr float kMaxContrast = 7.0f;
+
+static std::string contrast_label(float ratio) {
+    if (ratio < 1.05f) return "minimum contrast: off";
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "minimum contrast: %.1f", ratio);
+    return buf;
+}
+
+static float contrast_position(float ratio) {
+    return std::clamp((ratio - 1.0f) / (kMaxContrast - 1.0f), 0.0f, 1.0f);
+}
+
+void SettingsUI::set_minimum_contrast(float ratio) {
+    minimum_contrast_ = ratio;
+    for (auto& s : sliders_) {
+        if (s.id == 4) {
+            s.value = contrast_position(ratio);
+            s.label = contrast_label(ratio);
+        }
+    }
+}
+
+void SettingsUI::set_improve_contrast(bool enabled) {
+    improve_contrast_ = enabled;
+    set_toggle(12, enabled);
+}
+
 void SettingsUI::set_hue_shift(float degrees) {
     hue_shift_ = degrees;
     for (auto& s : sliders_) {
@@ -753,13 +783,16 @@ void SettingsUI::init_layout() {
     toggle(7, "title bar", vibrancy_enabled_, 392.0f, Y(344.0f), 84.0f);
 #endif
 
-    button(3, "select font...", 24.0f, Y(462.0f), 125.0f);
-    toggle(9, "ligatures", ligatures_enabled_, 24.0f, Y(500.0f), 150.0f);
-    toggle(5, "typing animation", animated_typing_, 184.0f, Y(500.0f), 150.0f);
-    toggle(10, "hdr text", hdr_console_enabled_, 344.0f, Y(500.0f), 120.0f);
+    // Keeping text readable: the glow, and how much contrast colors must have.
+    toggle(12, "improve contrast", improve_contrast_, 24.0f, Y(426.0f), 150.0f);
 
-    toggle(11, "shell integration", shell_integration_enabled_, 24.0f, Y(570.0f), 150.0f);
-    toggle(6, "broadcast input", broadcasting_, 184.0f, Y(570.0f), 150.0f);
+    button(3, "select font...", 24.0f, Y(508.0f), 125.0f);
+    toggle(9, "ligatures", ligatures_enabled_, 24.0f, Y(546.0f), 150.0f);
+    toggle(5, "typing animation", animated_typing_, 184.0f, Y(546.0f), 150.0f);
+    toggle(10, "hdr text", hdr_console_enabled_, 344.0f, Y(546.0f), 120.0f);
+
+    toggle(11, "shell integration", shell_integration_enabled_, 24.0f, Y(616.0f), 150.0f);
+    toggle(6, "broadcast input", broadcasting_, 184.0f, Y(616.0f), 150.0f);
 
     // 3. UI Sliders
     char exposure_buf[32];
@@ -771,6 +804,10 @@ void SettingsUI::init_layout() {
     std::snprintf(hue_buf, sizeof(hue_buf), "hue shift: %.0f deg", hue_shift_);
     UISlider s_hue = { 2, hue_buf, {24.0f, Y(276.0f), 440.0f, 8.0f}, std::clamp(hue_shift_ / 360.0f, 0.0f, 1.0f), 0.0f, 360.0f };
     sliders_.push_back(s_hue);
+
+    UISlider s_contrast = { 4, contrast_label(minimum_contrast_), {192.0f, Y(442.0f), 272.0f, 8.0f},
+                            contrast_position(minimum_contrast_), 1.0f, kMaxContrast };
+    sliders_.push_back(s_contrast);
 
     // Frosted glass's roughness, where the fit button is for videos.
     UISlider s_rough = { 3, roughness_label(glass_roughness_), {24.0f, 190.0f, 250.0f, 8.0f}, glass_roughness_, 0.0f, 1.0f };
@@ -792,6 +829,9 @@ void SettingsUI::update_slider_value(int slider_id, float mouse_x) {
             } else if (s.id == 3) { // Frosted glass's roughness
                 glass_roughness_ = pct;
                 s.label = roughness_label(pct);
+            } else if (s.id == 4) { // Minimum contrast, in tenths
+                minimum_contrast_ = std::round((1.0f + pct * (kMaxContrast - 1.0f)) * 10.0f) / 10.0f;
+                s.label = contrast_label(minimum_contrast_);
             } else if (s.id == 2) { // Hue shift
                 hue_shift_ = pct * 360.0f;
                 char buf[32];
@@ -928,7 +968,8 @@ void SettingsUI::process_event(const SDL_Event& sdl_event) {
 
             // Check slider clicks (with target padding height for ease of use)
             for (const auto& s : sliders_) {
-                const bool usable = s.id == 3 ? background_kind_label() == "frosted glass" : look_sliders_apply();
+                const bool usable = s.id == 3 ? background_kind_label() == "frosted glass"
+                                  : s.id == 4 || look_sliders_apply();
                 if (usable && mx >= s.rect.x - 10.0f && mx <= s.rect.x + s.rect.w + 10.0f &&
                     my >= s.rect.y - 8.0f && my <= s.rect.y + s.rect.h + 8.0f) {
                     dragging_ = true;
@@ -1012,6 +1053,8 @@ void SettingsUI::process_event(const SDL_Event& sdl_event) {
                         set_hdr_console_enabled(!hdr_console_enabled_);
                     } else if (btn.id == 11) { // Toggle shell integration
                         set_shell_integration_enabled(!shell_integration_enabled_);
+                    } else if (btn.id == 12) { // Toggle improve contrast
+                        set_improve_contrast(!improve_contrast_);
                     } else if (btn.id == THEME_BTN) {
                         theme_list_.open = true;
                         theme_list_.hover = -1;
@@ -1139,9 +1182,9 @@ void SettingsUI::render() {
         draw_text(title, 24.0f * scale, text_y(y + 4.0f, 20.0f, scale), colors_.text_secondary);
     };
     card(100.0f, 202.0f + shift_, "background");
-    card(Y(314.0f), 108.0f, "theme");
-    card(Y(434.0f), 96.0f, "text");
-    card(Y(542.0f), 62.0f, "all windows - not part of the preset");
+    card(Y(314.0f), 154.0f, "theme");
+    card(Y(480.0f), 96.0f, "text");
+    card(Y(588.0f), 62.0f, "all windows - not part of the preset");
 
     // 3. Draw Logos in Header Bar
     if (sink_logo_) {
@@ -1220,7 +1263,7 @@ void SettingsUI::render() {
     }
     float font_value_x = 159.0f * scale;
     font_disp = truncate_head(font_disp, value_right_edge - font_value_x);
-    draw_text(font_disp, font_value_x, text_y(Y(462.0f), 28.0f, scale), colors_.text_primary);
+    draw_text(font_disp, font_value_x, text_y(Y(508.0f), 28.0f, scale), colors_.text_primary);
 
     // 4. Draw Buttons (ghost buttons with thin outline borders)
     bool preset_locked = is_builtin(active_preset_);
@@ -1346,7 +1389,7 @@ void SettingsUI::render() {
             }
             shown += "...";
         }
-        draw_text(shown, 24.0f * scale, text_y(Y(608.0f), 22.0f, scale), SDL_FColor{1.0f, 0.55f, 0.45f, 1.0f});
+        draw_text(shown, 24.0f * scale, text_y(Y(654.0f), 22.0f, scale), SDL_FColor{1.0f, 0.55f, 0.45f, 1.0f});
     }
 
     // 5. Draw Sliders. Greyed out, with a note why, for backgrounds they
@@ -1355,7 +1398,7 @@ void SettingsUI::render() {
     const bool frosted = background_kind_label() == "frosted glass";
     for (const auto& s : sliders_) {
         if (s.id == 3 && !frosted) continue;  // roughness is frosted glass's alone
-        const bool sliders_on = s.id == 3 || look_on;
+        const bool sliders_on = s.id == 3 || s.id == 4 || look_on;
         // Draw Slider Label
         SDL_FColor label_color = colors_.text_secondary;
         if (!sliders_on) label_color.a *= 0.5f;

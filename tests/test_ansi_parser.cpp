@@ -6,7 +6,9 @@
 #include "prompt_editing.hpp"
 #include "sink_demo.hpp"
 #include "shell_integration.hpp"
+#include "contrast.hpp"
 #include "terminal_grid.hpp"
+#include "themes.hpp"
 #include "terminal_images.hpp"
 #include "title_bar.hpp"
 #include "sinkview.hpp"
@@ -3366,6 +3368,104 @@ static void test_picture_decoding() {
 
 // Glyphs live in two textures, the ASCII atlas and the one filled as other
 // characters turn up; each has to be drawn from the one it is in.
+static void test_contrast() {
+    using contrast::Color;
+    using contrast::Toward;
+    auto lum = [](const Color& c) { return contrast::luminance(c); };
+    CHECK(std::fabs(contrast::ratio(lum({ 255, 255, 255 }), lum({ 0, 0, 0 })) - 21.0f) < 0.01f);
+    // #767676 on white is the well-known grey that just passes 4.5.
+    CHECK(contrast::ratio(lum({ 0x76, 0x76, 0x76 }), 1.0f) >= 4.5f);
+    CHECK(contrast::ratio(lum({ 0x77, 0x77, 0x77 }), 1.0f) < 4.5f);
+
+    // Enough already: left alone, exactly.
+    const Color white{ 230, 230, 230 };
+    const Color same = contrast::raise(white, 0.08f, 4.5f, Toward::Lighter);
+    CHECK(same.r == 230 && same.g == 230 && same.b == 230);
+    // Darker than the background to begin with: it goes past it to the
+    // lighter side, only as far as it has to, and keeps its hue.
+    const Color blue = contrast::raise({ 0x26, 0x26, 0xd9 }, 0.08f, 4.5f, Toward::Lighter);
+    const float got = contrast::ratio(lum(blue), 0.08f);
+    CHECK(lum(blue) > 0.08f && got >= 4.5f && got < 4.6f);
+    CHECK(blue.b > blue.r && blue.r == blue.g);
+    // Out of reach: as far as there is.
+    const Color most = contrast::raise({ 200, 200, 200 }, 0.8f, 7.0f, Toward::Lighter);
+    CHECK(most.r == 255 && most.g == 255 && most.b == 255);
+    // On a painted color: the way the text leans, unless there's no room.
+    CHECK(contrast::direction_on({ 255, 255, 255 }, 0.1f, 4.5f) == Toward::Lighter);
+    CHECK(contrast::direction_on({ 0, 0, 0 }, 0.5f, 4.5f) == Toward::Darker);
+    CHECK(contrast::direction_on({ 255, 255, 255 }, 0.7f, 4.5f) == Toward::Darker);
+
+    // improve_contrast's palettes: nothing gets harder to read, and black
+    // stays black.
+    for (const themes::Theme& t : themes::all()) {
+        const std::vector<themes::Rgb> p = themes::readable_palette(t);
+        CHECK(p.size() == 16 && p[0] == t.palette[0]);
+        const float bg = lum({ t.background.r, t.background.g, t.background.b });
+        for (int i = 1; i < 16; ++i) {
+            const float now = lum({ p[i].r, p[i].g, p[i].b });
+            const float was = lum({ t.palette[i].r, t.palette[i].g, t.palette[i].b });
+            CHECK(t.light ? now <= was : now >= was);
+            if (!(t.light && (i == 7 || i == 15))) CHECK(contrast::ratio(now, bg) >= 2.99f);
+        }
+    }
+    {
+        // They're for text on the window's background: painted areas, text on
+        // them, and colors a program set itself (OSC 4) stay as they were.
+        TerminalGrid g;
+        g.resize(8, 1);
+        ColorScheme scheme = g.color_scheme();
+        scheme.has_text_palette = true;
+        for (int i = 0; i < 16; ++i) scheme.text_palette[i] = { 1.0f, 1.0f, 1.0f, 1.0f };
+        g.set_color_scheme(scheme);
+        ANSIParser p;
+        feed(p, g, "\x1b[34mA\x1b[44;31mB\x1b[0;7;34mC\x1b[0;32mD");
+        CHECK(g.text_color_of(g.get_cell_at(0, 0)).r == 1.0f);
+        CHECK(g.text_color_of(g.get_cell_at(1, 0)).g == scheme.palette[1].g);
+        CHECK(g.color_of(g.get_cell_at(1, 0).bg).r == scheme.palette[4].r);
+        CHECK(g.text_color_of(g.get_cell_at(2, 0)).r == scheme.palette[4].r);
+        CHECK(g.text_color_of(g.get_cell_at(3, 0)).r == 1.0f);
+        feed(p, g, "\x1b]4;2;#102030\x07");
+        CHECK(g.text_color_of(g.get_cell_at(3, 0)).r < 0.1f);
+    }
+
+    // Drawn: dark blue text comes out lighter with a minimum, block elements
+    // and text on a painted background that already passes don't change.
+    SDL_Surface* surf = SDL_CreateSurface(200, 120, SDL_PIXELFORMAT_RGBA32);
+    SDL_Renderer* r = surf ? SDL_CreateSoftwareRenderer(surf) : nullptr;
+    CHECK(r != nullptr);
+    if (!r) { SDL_DestroySurface(surf); return; }
+    FontManager font;
+    CHECK(font.initialize() && font.load_font(r, SINK_TEST_FONTS "/MonaspaceNeon-Regular.otf", 24.0f));
+    const int row = static_cast<int>(font.get_cell_height());
+    TerminalGrid g;
+    g.resize(8, 3);
+    ANSIParser p;
+    feed(p, g, "\x1b[?25l\x1b[34mMMMM\r\n\x1b[34m\xe2\x96\x88\xe2\x96\x88\r\n\x1b[34;107mMMMM\x1b[0m");
+    auto ink = [&](int from_row, float minimum) {
+        g.set_contrast(false, minimum, 0.08f, false);
+        SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
+        SDL_RenderClear(r);
+        g.render(r, font, 0, 0, 1.0f);
+        SDL_FlushRenderer(r);
+        long sum = 0;
+        for (int y = from_row * row + 2; y < (from_row + 1) * row - 2; ++y) {
+            for (int x = 0; x < 80; ++x) {
+                Uint8 red = 0, green = 0, blue_ = 0, alpha = 0;
+                SDL_ReadSurfacePixel(surf, x, y, &red, &green, &blue_, &alpha);
+                sum += red + green + blue_;
+            }
+        }
+        return sum;
+    };
+    CHECK(ink(0, 1.0f) > 0);
+    CHECK(ink(0, 4.5f) > ink(0, 1.0f) * 3 / 2);
+    CHECK(ink(1, 4.5f) == ink(1, 1.0f));
+    CHECK(ink(2, 4.5f) == ink(2, 1.0f));
+    font.cleanup();
+    SDL_DestroyRenderer(r);
+    SDL_DestroySurface(surf);
+}
+
 static void test_glyph_atlases() {
     SDL_Surface* surf = SDL_CreateSurface(900, 200, SDL_PIXELFORMAT_RGBA32);
     SDL_Renderer* r = surf ? SDL_CreateSoftwareRenderer(surf) : nullptr;
@@ -3526,6 +3626,7 @@ int main() {
     test_shell_integration_plan();
     test_line_length_report();
     test_glyph_atlases();
+    test_contrast();
 
     std::printf("%d checks, %d failed\n", checks_run, checks_failed);
     return checks_failed == 0 ? 0 : 1;

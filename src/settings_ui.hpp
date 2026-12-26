@@ -127,6 +127,12 @@ public:
     void set_hue_shift(float degrees);
     float get_hue_shift() const { return hue_shift_; }
 
+    // The theme card's last row (improve_contrast and minimum_contrast).
+    void set_improve_contrast(bool enabled);
+    bool get_improve_contrast() const { return improve_contrast_; }
+    void set_minimum_contrast(float ratio);
+    float get_minimum_contrast() const { return minimum_contrast_; }
+
     void set_vibrancy_enabled(bool enabled);
     bool get_vibrancy_enabled() const { return vibrancy_enabled_; }
 
@@ -229,6 +235,8 @@ private:
     bool vibrancy_enabled_ = true;
     bool crt_effect_enabled_ = false;
     bool ligatures_enabled_ = true;
+    bool improve_contrast_ = false;
+    float minimum_contrast_ = 1.0f;
     bool hdr_console_enabled_ = false;
     bool shell_integration_enabled_ = true;
 
@@ -303,7 +311,7 @@ private:
     // everything below moves up by kKindRowH and the window is that much
     // shorter. Y() places something laid out as if the row were there.
     static constexpr float kKindRowH = 36.0f;
-    static constexpr float kWindowH = 632.0f;
+    static constexpr float kWindowH = 678.0f;
     float shift_ = 0.0f;
     float font_scale_ = 0.0f;  // the scale the font was last rasterized at
     bool has_kind_row() const;

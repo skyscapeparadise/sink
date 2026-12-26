@@ -83,6 +83,8 @@ struct Scene {
     int panes = 1;         // 1, or 4 in a 2x2 split
     int scroll_back = 0;
     const char* search = nullptr;
+    bool glow = false;            // improve_contrast's
+    float min_contrast = 1.0f;
     bool deterministic = true;  // false: content depends on timing (video)
 };
 
@@ -95,7 +97,7 @@ const Scene kScenes[] = {
     {"graphemes",   "grapheme clusters",       "graphemes.bin"},
     // More distinct glyphs than the atlas holds, so which are cached when the
     // evidence frame is drawn depends on how many frames came before it.
-    {"cjk",         "distinct CJK screenful",  "distinct_cjk.bin", Backdrop::Color, false, false, 1, 0, nullptr, false},
+    {"cjk",         "distinct CJK screenful",  "distinct_cjk.bin", Backdrop::Color, false, false, 1, 0, nullptr, false, 1.0f, false},
     // What real Chinese text needs: far fewer distinct glyphs (see
     // gen_cjk_text in gen_workloads.py).
     {"cjk_text",    "CJK text",                "cjk_text.bin"},
@@ -110,10 +112,13 @@ const Scene kScenes[] = {
     {"gel_bare",    "gel background, no text", nullptr, Backdrop::Gel},
     {"shader",      "shader background",       "plain_text.bin", Backdrop::Shader},
     {"picture",     "4K picture background",   "plain_text.bin", Backdrop::Image},
-    {"video",       "video background",        "plain_text.bin", Backdrop::Video, false, false, 1, 0, nullptr, false},
+    {"video",       "video background",        "plain_text.bin", Backdrop::Video, false, false, 1, 0, nullptr, false, 1.0f, false},
     // Effects.
     {"crt",         "CRT effect",              "plain_text.bin", Backdrop::Color, true},
     {"hdr",         "HDR text",                "plain_text.bin", Backdrop::Color, false, true},
+    {"glow",        "improve contrast",        "colored_text.bin", Backdrop::Gel, false, false, 1, 0, nullptr, true},
+    {"contrast",    "minimum contrast 4.5",    "colored_text.bin", Backdrop::Gel, false, false, 1, 0, nullptr, false, 4.5f},
+    {"sgr_gel",     "neither, for comparison", "colored_text.bin", Backdrop::Gel},
     {"everything",  "gel + CRT + HDR + 4 panes", "colored_text.bin", Backdrop::Gel, true, true, 4},
 };
 
@@ -269,6 +274,7 @@ std::vector<Pane> make_panes(const Scene& s, Gfx& g, const std::string& dir) {
             int passes = s.scroll_back > 0 ? 40 : 1;
             for (int k = 0; k < passes; ++k) parser.parse(*p.grid, data.data(), take);
         }
+        p.grid->set_contrast(s.glow, s.min_contrast, 0.1f, false);
         if (s.scroll_back > 0) p.grid->scroll_view(s.scroll_back);
         if (s.search) {
             p.grid->set_search_query(s.search);

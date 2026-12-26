@@ -89,6 +89,11 @@ struct ColorScheme {
     SDL_FColor cursor;
     SDL_FColor selection;   // drawn over whatever is behind it, so not opaque
     SDL_FColor palette[16];
+    // For improve_contrast: the palette as text straight on the window's
+    // background is drawn in, when it isn't the same. Not for painting with,
+    // nor for text on something painted: a program chose those to go together.
+    bool has_text_palette = false;
+    SDL_FColor text_palette[16] = {};
 };
 
 // Field order is unchanged from when fg/bg were SDL_FColor: with 4-byte
@@ -293,6 +298,20 @@ public:
     SDL_FColor color_of(const PackedColor& c) const {
         if (c.a != kColorRefAlpha) return unpack_color(c);
         return c.r == kRefPalette ? palette_[c.g] : default_fg_;
+    }
+
+    // The same for a cell's text. A palette entry the program set itself
+    // (OSC 4) stays as it set it.
+    SDL_FColor text_color_of(const Cell& cell) const {
+        const PackedColor& c = cell.fg;
+        const SDL_FColor color = color_of(c);
+        if (!scheme_.has_text_palette || c.a != kColorRefAlpha || c.r != kRefPalette || c.g >= 16 ||
+            (cell.attrs & ATTR_REVERSE) || color_of(cell.bg).a > 0.0f) {
+            return color;
+        }
+        const SDL_FColor& own = scheme_.palette[c.g];
+        const bool changed = color.r != own.r || color.g != own.g || color.b != own.b;
+        return changed ? color : scheme_.text_palette[c.g];
     }
 
     // Restores the built-in defaults, for RIS and for OSC 110/111/112.
@@ -561,6 +580,13 @@ public:
     // Ligature support setting
     void set_enable_ligatures(bool enable) { enable_ligatures_ = enable; }
     bool get_enable_ligatures() const { return enable_ligatures_; }
+
+    // How text is kept readable over the background (improve_contrast and
+    // minimum_contrast): `glow` draws a shadow behind it, and colors with
+    // less than `minimum` contrast (1 for off) are moved until they have it.
+    // `backdrop` is the luminance of what's behind the grid, 0 to 1, and
+    // `light_theme` whether text over it is dark.
+    void set_contrast(bool glow, float minimum, float backdrop, bool light_theme);
 
     // Window title, set by OSC 0/2 and polled by the frame loop
     void set_window_title(const std::string& title) {
@@ -836,6 +862,16 @@ private:
     int current_match_index_ = -1;
     bool search_active_ = false;
     bool enable_ligatures_ = true;
+    bool text_glow_ = false;
+    float min_contrast_ = 1.0f;
+    float backdrop_luminance_ = 0.0f;
+    bool light_theme_ = false;
+    // What raise_contrast worked out, by the two colors: a screen uses few,
+    // and working one out takes a search. Emptied when set_contrast changes
+    // something.
+    struct RaisedColor { uint64_t key = 0; SDL_FColor color{}; };
+    std::vector<RaisedColor> raised_colors_;
+    SDL_FColor raise_contrast(const SDL_FColor& fg, const SDL_FColor& bg);
     
     // Selection state variables
     bool has_selection_ = false;
