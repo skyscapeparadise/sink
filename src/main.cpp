@@ -53,11 +53,12 @@
 #include <d3d12.h>  // the GPU device, to notice a driver reset
 #include "private_files.hpp"
 #endif
+// Every platform: the backdrop code needs it before the tab groups' section.
+static bool tab_is_shown(const TerminalWindow* tw);
 #if defined(SINK_OWN_TITLE_BAR)
 #include "win_frame.hpp"
 #include "title_bar.hpp"
 static void render_title_bar(AppState* state, TerminalWindow* tw);
-static bool tab_is_shown(const TerminalWindow* tw);
 static void click_title_bar(AppState* state, TerminalWindow* tw, float x, float y);
 static bool route_menu_event(AppState* state, TerminalWindow* tw, SDL_Event* event, SDL_WindowID win_id);
 static std::vector<title_bar::MenuItem> menu_items(AppState* state);

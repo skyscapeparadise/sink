@@ -20,6 +20,9 @@ struct FaceFile {
     std::string path;
     int face = 0;
     FaceFile(std::string p, int f = 0) : path(std::move(p)), face(f) {}
+    // The macOS list is plain string literals; to std::string and then to
+    // FaceFile is two conversions, one more than a braced list will make.
+    FaceFile(const char* p, int f = 0) : path(p), face(f) {}
 };
 
 TTF_Font* open_face(const FaceFile& f, float size) {
